@@ -1076,6 +1076,18 @@
   border: 1px solid rgba(46, 204, 113, 0.35);
 }
 
+.driveStatusBadge.syncing {
+  background: rgba(10, 132, 255, 0.15);
+  color: #409cff;
+  border: 1px solid rgba(10, 132, 255, 0.35);
+}
+
+.driveStatusBadge.failed {
+  background: rgba(255, 149, 0, 0.15);
+  color: #ff9500;
+  border: 1px solid rgba(255, 149, 0, 0.35);
+}
+
 .driveStatusBadge.disconnected {
   background: rgba(231, 76, 60, 0.15);
   color: #e74c3c;

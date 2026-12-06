@@ -41,10 +41,12 @@ Logit.ProfilePage = {
       await this.loadFavoritesFromCloud();
       this.loadFavorites();
       this.updateStorageInfo();
-      // Initialize Google Drive for auto-backup
-      if (typeof google !== 'undefined' && google.accounts) {
+      // Initialize Google Drive for auto-backup & live status updates
+      if (Logit.Drive) {
         Logit.Drive.init();
-        this.refreshBackupTimeFromDrive();
+        if (Logit.Drive.isAuthenticated()) {
+          this.refreshBackupTimeFromDrive();
+        }
       }
       this.showLastBackup();
     } catch (e) {
@@ -639,7 +641,7 @@ Logit.ProfilePage = {
       });
 
     // Google Drive Backup/Restore & Status Management
-    async function updateDriveStatusUI() {
+    async function updateDriveStatusUI(statusSnapshot) {
       var badge = $('driveStatusBadge');
       var statusText = $('driveStatusText');
       var emailEl = $('driveAccountEmail');
@@ -648,11 +650,31 @@ Logit.ProfilePage = {
 
       if (!badge || !emailEl || !connectBtn) return;
 
-      Logit.Drive.init();
+      var status = statusSnapshot || (Logit.Drive && typeof Logit.Drive.getStatus === 'function' ? Logit.Drive.getStatus() : null);
+      var state = status ? status.state : 'disconnected';
+      var isLinked = Logit.Drive && (typeof Logit.Drive.isConnected === 'function' ? Logit.Drive.isConnected() : Logit.Drive.isAuthenticated());
 
-      if (Logit.Drive.isAuthenticated()) {
-        var savedEmail = localStorage.getItem('logit_drive_user_email');
-        var savedName = localStorage.getItem('logit_drive_user_name');
+      if (state === 'syncing') {
+        badge.className = 'driveStatusBadge syncing';
+        if (statusText) statusText.textContent = 'Syncing...';
+        connectBtn.textContent = 'Disconnect';
+        connectBtn.className = 'driveConnectBtn connected';
+        return;
+      }
+
+      if (state === 'failed') {
+        badge.className = 'driveStatusBadge failed';
+        if (statusText) statusText.textContent = 'Failed';
+        emailEl.textContent = (status && status.lastError) || 'Sync failed — reconnect or retry';
+        connectBtn.textContent = isLinked ? 'Disconnect' : 'Reconnect';
+        connectBtn.className = isLinked ? 'driveConnectBtn connected' : 'driveConnectBtn';
+        self.showLastBackup();
+        return;
+      }
+
+      if (isLinked || state === 'connected') {
+        var savedEmail = (status && status.email) || localStorage.getItem('logit_drive_user_email');
+        var savedName = (status && status.name) || localStorage.getItem('logit_drive_user_name');
 
         if (savedEmail) {
           emailEl.textContent = savedEmail;
@@ -665,14 +687,17 @@ Logit.ProfilePage = {
         if (statusText) statusText.textContent = 'Connected';
         connectBtn.textContent = 'Disconnect';
         connectBtn.className = 'driveConnectBtn connected';
+        self.showLastBackup();
 
-        try {
-          var info = await Logit.Drive.getUserInfo();
-          if (info && info.email) {
-            emailEl.textContent = info.email;
-            if (info.name && nameEl) nameEl.textContent = info.name;
-          }
-        } catch (e) {}
+        if (!savedEmail && Logit.Drive.isAuthenticated()) {
+          try {
+            var info = await Logit.Drive.getUserInfo();
+            if (info && info.email) {
+              emailEl.textContent = info.email;
+              if (info.name && nameEl) nameEl.textContent = info.name;
+            }
+          } catch (e) {}
+        }
       } else {
         badge.className = 'driveStatusBadge disconnected';
         if (statusText) statusText.textContent = 'Not Connected';
@@ -683,13 +708,20 @@ Logit.ProfilePage = {
       }
     }
 
-    updateDriveStatusUI();
+    if (Logit.Drive && typeof Logit.Drive.onStatusChange === 'function') {
+      Logit.Drive.onStatusChange(function (st) {
+        updateDriveStatusUI(st);
+      });
+    } else {
+      updateDriveStatusUI();
+    }
 
     if ($('driveConnectBtn'))
       $('driveConnectBtn').addEventListener('click', async function () {
-        if (Logit.Drive.isAuthenticated()) {
+        var isLinked = Logit.Drive && (typeof Logit.Drive.isConnected === 'function' ? Logit.Drive.isConnected() : Logit.Drive.isAuthenticated());
+        if (isLinked) {
           if (confirm('Disconnect Google Drive account?')) {
-            Logit.Drive.signOut();
+            await Logit.Drive.signOut();
             await updateDriveStatusUI();
           }
         } else {
