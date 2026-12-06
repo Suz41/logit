@@ -27,7 +27,7 @@
     <link rel="stylesheet" href="css/modal.css?v=59" />
     <link rel="stylesheet" href="css/desktop.css?v=59" />
     <link rel="stylesheet" href="css/animations.css?v=59" />
-    <link rel="stylesheet" href="css/pending.css?v=60" />
+    <link rel="stylesheet" href="css/pending.css?v=61" />
     <script
       defer
       src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"
@@ -113,6 +113,41 @@
           </a>
         </div>
       </div>
+
+      <!-- PENDING SEARCH & BULK ACTIONS TOOLBAR -->
+      <section class="pendingToolbar" id="pendingToolbar" style="display: none;">
+        <div class="pendingSearchWrap">
+          <svg class="pendingSearchIcon" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input
+            type="text"
+            id="pendingSearchInput"
+            class="pendingSearchInput"
+            placeholder="Search pending by movie name or date (e.g. Dune 2021, Dec 5)..."
+            aria-label="Search pending movies by name or date"
+          />
+          <button type="button" class="matchClearInputBtn" id="clearPendingSearchBtn" aria-label="Clear pending search">&times;</button>
+        </div>
+
+        <div class="pendingBulkBar" id="pendingBulkBar">
+          <div class="pendingBulkLeft">
+            <button type="button" class="bulkSelectBtn" id="selectAllPendingBtn">
+              <span class="bulkCheckIcon" id="selectAllCheckIcon"></span>
+              <span id="selectAllLabel">Select All</span>
+            </button>
+            <span class="selectedCountText" id="selectedCountText"></span>
+          </div>
+          <div class="pendingBulkRight">
+            <button type="button" class="pushSelectedBtn" id="pushSelectedBtn" disabled>
+              Push Selected (0)
+            </button>
+            <button type="button" class="pushAllBtn" id="pushAllBtn">
+              <svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>
+              Push All to Logs
+            </button>
+          </div>
+        </div>
+        <div class="bulkStatusBanner" id="bulkStatusBanner" style="display: none;"></div>
+      </section>
 
       <!-- PENDING GRID -->
       <section class="pendingGrid" id="pendingGrid"></section>
@@ -212,15 +247,24 @@
         </div>
         <div class="matchModalBody">
           <div class="matchRawHint" id="matchRawHint" style="display: none;"></div>
-          <div class="matchSearchWrap">
+          <div class="matchSearchRow">
+            <div class="matchSearchWrap" style="flex: 1;">
+              <input
+                type="text"
+                id="matchSearchInput"
+                class="matchSearchInput"
+                placeholder="Movie title, date, or IMDb ID..."
+                aria-label="Search movie"
+              />
+              <button type="button" class="matchClearInputBtn" id="clearMatchSearchBtn" aria-label="Clear search">&times;</button>
+            </div>
             <input
               type="text"
-              id="matchSearchInput"
-              class="matchSearchInput"
-              placeholder="Search movie title, year, or IMDb ID..."
-              aria-label="Search movie"
+              id="matchYearInput"
+              class="matchSearchInput matchYearInput"
+              placeholder="Year / Date"
+              aria-label="Filter by release year or date"
             />
-            <button type="button" class="matchClearInputBtn" id="clearMatchSearchBtn" aria-label="Clear search">&times;</button>
           </div>
           <div class="matchResultsList" id="matchResultsList"></div>
         </div>
@@ -285,7 +329,7 @@
     <script defer src="js/storage.js?v=59"></script>
     <script defer src="js/auth.js?v=59"></script>
     <script defer src="js/ui.js?v=59"></script>
-    <script defer src="js/pending.js?v=60"></script>
-    <script defer src="js/pendingPage.js?v=60"></script>
+    <script defer src="js/pending.js?v=61"></script>
+    <script defer src="js/pendingPage.js?v=61"></script>
   </body>
 </html>

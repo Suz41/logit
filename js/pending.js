@@ -535,12 +535,20 @@ Logit.Pending = {
    * @returns {Promise<Object>}
    */
   async completePending(pendingId, tmdbDetail, rating, isRewatch, watchDate, currentMoviesList = []) {
+    const tmdbIdStr = tmdbDetail && tmdbDetail.id ? String(tmdbDetail.id) : '';
+    const detailTitle = tmdbDetail && tmdbDetail.title ? tmdbDetail.title : '';
+    const matchingEntries = currentMoviesList.filter((m) => {
+      if (tmdbIdStr && m.tmdb_id) {
+        return String(m.tmdb_id) === tmdbIdStr;
+      }
+      return m.t === detailTitle;
+    });
+
     let watch;
-    if (isRewatch) {
-      const prevCount = currentMoviesList.filter((m) => m.t === (tmdbDetail.title || '')).length;
-      watch = 'Rewatch \u00B7 ' + (prevCount + 1) + 'x';
+    if (isRewatch || matchingEntries.length > 0) {
+      watch = 'Rewatch \u00B7 ' + (matchingEntries.length + 1) + 'x';
     } else {
-      watch = Logit.Movies ? Logit.Movies.watchType(currentMoviesList, tmdbDetail.title || '') : '1st Watch';
+      watch = '1st Watch';
     }
 
     const movie = Logit.MovieFactory.fromTMDB(
@@ -618,9 +626,10 @@ Logit.Pending = {
   },
 
   /**
-   * Parse a search query for optional IMDb ID, parenthesized year, or trailing release year.
+   * Parse a search query for optional IMDb ID, full date, parenthesized year, or trailing release year.
+   * Supports e.g. "Dune (2021)", "Dune 2021", "Dune 2021-10-22", "Oldboy 22/11/2003".
    * @param {string} rawQuery
-   * @returns {{ raw: string, cleanQuery: string, year: string|null, withoutTrailingYear: string, trailingYear: string|null, imdbId: string|null }}
+   * @returns {{ raw: string, cleanQuery: string, year: string|null, dateHint: string|null, withoutTrailingYear: string, trailingYear: string|null, imdbId: string|null }}
    */
   parseSearchQuery(rawQuery) {
     const trimmed = String(rawQuery || '').trim();
@@ -629,6 +638,7 @@ Logit.Pending = {
         raw: '',
         cleanQuery: '',
         year: null,
+        dateHint: null,
         withoutTrailingYear: '',
         trailingYear: null,
         imdbId: null
@@ -641,6 +651,7 @@ Logit.Pending = {
         raw: trimmed,
         cleanQuery: trimmed,
         year: null,
+        dateHint: null,
         withoutTrailingYear: trimmed,
         trailingYear: null,
         imdbId: imdbMatch[1].toLowerCase()
@@ -649,12 +660,44 @@ Logit.Pending = {
 
     let working = trimmed;
     let year = null;
-    const parenYearMatch = working.match(/\((\d{4})\)/);
-    if (parenYearMatch) {
-      const yr = parseInt(parenYearMatch[1], 10);
-      if (yr >= 1888 && yr <= 2040) {
+    let dateHint = null;
+
+    // Full ISO date YYYY-MM-DD (optionally in parentheses)
+    const isoDateMatch = working.match(/\(?(\d{4})-(\d{1,2})-(\d{1,2})\)?/);
+    if (isoDateMatch) {
+      const yr = parseInt(isoDateMatch[1], 10);
+      const mo = parseInt(isoDateMatch[2], 10);
+      const da = parseInt(isoDateMatch[3], 10);
+      if (yr >= 1888 && yr <= 2040 && mo >= 1 && mo <= 12 && da >= 1 && da <= 31) {
         year = String(yr);
-        working = working.replace(parenYearMatch[0], ' ').replace(/\s+/g, ' ').trim();
+        dateHint = `${year}-${String(mo).padStart(2, '0')}-${String(da).padStart(2, '0')}`;
+        working = working.replace(isoDateMatch[0], ' ').replace(/\s+/g, ' ').trim();
+      }
+    }
+
+    // Full DD/MM/YYYY or DD-MM-YYYY date
+    if (!dateHint) {
+      const dmyMatch = working.match(/\(?(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})\)?/);
+      if (dmyMatch) {
+        const da = parseInt(dmyMatch[1], 10);
+        const mo = parseInt(dmyMatch[2], 10);
+        const yr = parseInt(dmyMatch[3], 10);
+        if (yr >= 1888 && yr <= 2040 && mo >= 1 && mo <= 12 && da >= 1 && da <= 31) {
+          year = String(yr);
+          dateHint = `${year}-${String(mo).padStart(2, '0')}-${String(da).padStart(2, '0')}`;
+          working = working.replace(dmyMatch[0], ' ').replace(/\s+/g, ' ').trim();
+        }
+      }
+    }
+
+    if (!year) {
+      const parenYearMatch = working.match(/\((\d{4})\)/);
+      if (parenYearMatch) {
+        const yr = parseInt(parenYearMatch[1], 10);
+        if (yr >= 1888 && yr <= 2040) {
+          year = String(yr);
+          working = working.replace(parenYearMatch[0], ' ').replace(/\s+/g, ' ').trim();
+        }
       }
     }
 
@@ -672,6 +715,7 @@ Logit.Pending = {
       raw: trimmed,
       cleanQuery: working,
       year,
+      dateHint,
       withoutTrailingYear,
       trailingYear,
       imdbId: null
@@ -679,13 +723,14 @@ Logit.Pending = {
   },
 
   /**
-   * Evaluate how well a TMDB movie candidate matches a search query and optional year.
+   * Evaluate how well a TMDB movie candidate matches a search query and optional year/date.
    * @param {Object} movie
    * @param {string} query
    * @param {string|null} [targetYear]
+   * @param {string|null} [targetDate]
    * @returns {{ score: number, wordCoverage: number, linkedWords: number, exact: boolean }}
    */
-  evaluateMatch(movie, query, targetYear = null) {
+  evaluateMatch(movie, query, targetYear = null, targetDate = null) {
     if (!movie) return { score: -9999, wordCoverage: 0, linkedWords: 0, exact: false };
 
     const titleNorm = this._normalizeText(movie.title || '');
@@ -773,8 +818,12 @@ Logit.Pending = {
       score -= Math.min(120, (tTokens.length - qTokens.length) * 15);
     }
 
-    // Release year alignment
-    const movieYear = (movie.release_date || '').slice(0, 4);
+    // Release date & year alignment
+    const movieDate = String(movie.release_date || '');
+    const movieYear = movieDate.slice(0, 4);
+    if (targetDate && movieDate && movieDate === targetDate) {
+      score += 400;
+    }
     if (targetYear && movieYear) {
       const diff = Math.abs(parseInt(movieYear, 10) - parseInt(targetYear, 10));
       if (diff === 0) score += 260;
@@ -799,10 +848,11 @@ Logit.Pending = {
    * @param {Object} movie
    * @param {string} query
    * @param {string|null} [targetYear]
+   * @param {string|null} [targetDate]
    * @returns {number}
    */
-  scoreMatch(movie, query, targetYear = null) {
-    return this.evaluateMatch(movie, query, targetYear).score;
+  scoreMatch(movie, query, targetYear = null, targetDate = null) {
+    return this.evaluateMatch(movie, query, targetYear, targetDate).score;
   },
 
   /**
@@ -916,9 +966,12 @@ Logit.Pending = {
     }
 
     const primaryQuery = parsed.cleanQuery;
-    const primaryYear = explicitYear || parsed.year || null;
+    const explicitCleanYear = explicitYear ? String(explicitYear).trim().slice(0, 4) : null;
+    const explicitFullDate = explicitYear && /^\d{4}-\d{2}-\d{2}$/.test(String(explicitYear).trim()) ? String(explicitYear).trim() : null;
+    const primaryYear = explicitCleanYear || parsed.year || null;
     const scoringQuery = parsed.trailingYear ? parsed.withoutTrailingYear : primaryQuery;
     const scoringYear = primaryYear || parsed.trailingYear || null;
+    const scoringDate = options.date || explicitFullDate || parsed.dateHint || null;
 
     const runQuery = async (q, y) => {
       let url =
@@ -978,7 +1031,7 @@ Logit.Pending = {
 
     const scored = Array.from(byId.values()).map((movie) => ({
       movie,
-      eval: this.evaluateMatch(movie, scoringQuery, scoringYear)
+      eval: this.evaluateMatch(movie, scoringQuery, scoringYear, scoringDate)
     }));
 
     scored.sort((a, b) => b.eval.score - a.eval.score);

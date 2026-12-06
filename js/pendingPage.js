@@ -7,11 +7,14 @@ Logit.PendingPage = {
   state: {
     pending: [],
     libraryMovies: [],
+    selectedIds: new Set(),
+    searchQuery: '',
     activeMatchItem: null,
     activeEditItem: null,
     loading: true,
     _matchSearchSeq: 0,
     _applyingMatch: false,
+    _bulkPushing: false,
     _bgResolving: false
   },
 
@@ -19,8 +22,20 @@ Logit.PendingPage = {
     this.container = document.getElementById('pendingGrid');
     this.countPill = document.getElementById('pendingCountPill');
     this.refreshBtn = document.getElementById('refreshPendingBtn');
+
+    this.pendingToolbar = document.getElementById('pendingToolbar');
+    this.pendingSearchInput = document.getElementById('pendingSearchInput');
+    this.clearPendingSearchBtn = document.getElementById('clearPendingSearchBtn');
+    this.selectAllPendingBtn = document.getElementById('selectAllPendingBtn');
+    this.selectAllLabel = document.getElementById('selectAllLabel');
+    this.selectedCountText = document.getElementById('selectedCountText');
+    this.pushSelectedBtn = document.getElementById('pushSelectedBtn');
+    this.pushAllBtn = document.getElementById('pushAllBtn');
+    this.bulkStatusBanner = document.getElementById('bulkStatusBanner');
+
     this.matchModal = document.getElementById('matchModal');
     this.matchInput = document.getElementById('matchSearchInput');
+    this.matchYearInput = document.getElementById('matchYearInput');
     this.clearMatchSearchBtn = document.getElementById('clearMatchSearchBtn');
     this.matchRawHint = document.getElementById('matchRawHint');
     this.matchResults = document.getElementById('matchResultsList');
@@ -54,6 +69,56 @@ Logit.PendingPage = {
     if (this.refreshBtn) {
       this.refreshBtn.addEventListener('click', () => {
         self.loadData();
+      });
+    }
+
+    // Pending queue search (movie name + dates)
+    if (this.pendingSearchInput) {
+      const debouncedPendingFilter = Logit.Utils.debounce(() => {
+        self.state.searchQuery = self.pendingSearchInput.value.trim();
+        self.render();
+      }, 120);
+      this.pendingSearchInput.addEventListener('input', () => {
+        const val = self.pendingSearchInput.value;
+        if (self.clearPendingSearchBtn) {
+          self.clearPendingSearchBtn.classList.toggle('visible', val.length > 0);
+        }
+        debouncedPendingFilter();
+      });
+    }
+
+    if (this.clearPendingSearchBtn) {
+      this.clearPendingSearchBtn.addEventListener('click', () => {
+        self.pendingSearchInput.value = '';
+        self.state.searchQuery = '';
+        self.clearPendingSearchBtn.classList.remove('visible');
+        self.render();
+        self.pendingSearchInput.focus();
+      });
+    }
+
+    // Bulk selection & push to logs
+    if (this.selectAllPendingBtn) {
+      this.selectAllPendingBtn.addEventListener('click', () => {
+        self.toggleSelectAll();
+      });
+    }
+
+    if (this.pushSelectedBtn) {
+      this.pushSelectedBtn.addEventListener('click', () => {
+        const selected = self.state.pending.filter((item) => self.state.selectedIds.has(item.id));
+        if (selected.length > 0) {
+          self.pushItemsToLogs(selected, 'selected');
+        }
+      });
+    }
+
+    if (this.pushAllBtn) {
+      this.pushAllBtn.addEventListener('click', () => {
+        const target = self.getFilteredPending();
+        if (target.length > 0) {
+          self.pushItemsToLogs(target, self.state.searchQuery ? 'filtered' : 'all');
+        }
       });
     }
 
@@ -99,6 +164,21 @@ Logit.PendingPage = {
       });
     }
 
+    if (this.matchYearInput) {
+      const debouncedYearSearch = Logit.Utils.debounce(() => {
+        if (self.matchInput && self.matchInput.value.trim()) {
+          self.searchMatchTMDB(self.matchInput.value.trim());
+        }
+      }, 200);
+      this.matchYearInput.addEventListener('input', debouncedYearSearch);
+      this.matchYearInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          self.searchMatchTMDB(self.matchInput.value.trim());
+        }
+      });
+    }
+
     // Edit Pending Modal
     if (this.closeEditBtn) {
       this.closeEditBtn.addEventListener('click', () => self.closeEditModal());
@@ -124,6 +204,225 @@ Logit.PendingPage = {
         }
       }
     });
+  },
+
+  /**
+   * Build searchable string including movie title, raw text, release date/year, and watch date.
+   * @param {Object} item
+   * @returns {string}
+   */
+  _buildSearchHaystack(item) {
+    const meta = item.metadata || {};
+    const parts = [
+      meta.title || '',
+      meta.original_title || '',
+      item.movie_title || '',
+      item.raw_input || '',
+      meta.release_date || '',
+      item.year || '',
+      item.watch_date || ''
+    ];
+
+    if (item.watch_date) {
+      try {
+        const d = new Date(item.watch_date);
+        if (!isNaN(d.getTime())) {
+          const short = Logit.Utils.formatDateShort(d);
+          parts.push(short.month + ' ' + short.day, short.day + ' ' + short.month);
+        }
+      } catch (_) {}
+    }
+
+    if (meta.release_date) {
+      try {
+        const rd = new Date(meta.release_date);
+        if (!isNaN(rd.getTime())) {
+          const rShort = Logit.Utils.formatDateShort(rd);
+          parts.push(rShort.month + ' ' + rShort.day, String(rd.getFullYear()));
+        }
+      } catch (_) {}
+    }
+
+    return parts.join(' ').toLowerCase();
+  },
+
+  /**
+   * Filter pending queue by movie name and/or dates.
+   * @returns {Array}
+   */
+  getFilteredPending() {
+    const q = (this.state.searchQuery || '').trim().toLowerCase();
+    if (!q) return this.state.pending;
+    const tokens = q.split(/\s+/).filter(Boolean);
+    return this.state.pending.filter((item) => {
+      const hay = this._buildSearchHaystack(item);
+      return tokens.every((tok) => hay.includes(tok));
+    });
+  },
+
+  toggleSelection(id) {
+    if (this.state.selectedIds.has(id)) {
+      this.state.selectedIds.delete(id);
+    } else {
+      this.state.selectedIds.add(id);
+    }
+    this.render();
+  },
+
+  toggleSelectAll() {
+    const visible = this.getFilteredPending();
+    if (visible.length === 0) return;
+    const allSelected = visible.every((item) => this.state.selectedIds.has(item.id));
+    if (allSelected) {
+      visible.forEach((item) => this.state.selectedIds.delete(item.id));
+    } else {
+      visible.forEach((item) => this.state.selectedIds.add(item.id));
+    }
+    this.render();
+  },
+
+  updateBulkUI(visibleItems) {
+    const validIds = new Set(this.state.pending.map((x) => x.id));
+    for (const id of Array.from(this.state.selectedIds)) {
+      if (!validIds.has(id)) this.state.selectedIds.delete(id);
+    }
+
+    const selectedCount = this.state.selectedIds.size;
+    const allVisibleSelected =
+      visibleItems.length > 0 && visibleItems.every((item) => this.state.selectedIds.has(item.id));
+
+    if (this.selectAllPendingBtn) {
+      this.selectAllPendingBtn.classList.toggle('active', allVisibleSelected);
+    }
+    if (this.selectAllLabel) {
+      this.selectAllLabel.textContent = allVisibleSelected ? 'Deselect All' : 'Select All';
+    }
+    if (this.selectedCountText) {
+      this.selectedCountText.textContent = selectedCount > 0 ? `${selectedCount} selected` : '';
+    }
+    if (this.pushSelectedBtn) {
+      this.pushSelectedBtn.disabled = this.state._bulkPushing || selectedCount === 0;
+      this.pushSelectedBtn.textContent = `Push Selected (${selectedCount})`;
+    }
+    if (this.pushAllBtn) {
+      this.pushAllBtn.disabled = this.state._bulkPushing || visibleItems.length === 0;
+      const label = this.state.searchQuery ? `Push Filtered (${visibleItems.length})` : `Push All (${visibleItems.length})`;
+      this.pushAllBtn.innerHTML = `<svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg> ${label}`;
+    }
+  },
+
+  _showBulkBanner(message, variant = '') {
+    if (!this.bulkStatusBanner) return;
+    this.bulkStatusBanner.className = 'bulkStatusBanner' + (variant ? ' ' + variant : '');
+    this.bulkStatusBanner.textContent = message;
+    this.bulkStatusBanner.style.display = message ? 'block' : 'none';
+  },
+
+  /**
+   * Push multiple pending items (selected or all) into library logs.
+   * @param {Array} itemsToPush
+   * @param {string} modeLabel
+   */
+  async pushItemsToLogs(itemsToPush, modeLabel) {
+    if (this.state._bulkPushing || !itemsToPush || itemsToPush.length === 0) return;
+
+    const API = Logit.Config.getApiKey();
+    if (!API) {
+      alert('TMDB API Key missing. Please set your TMDB API key in settings or Change Match first.');
+      return;
+    }
+
+    const unmatchedCount = itemsToPush.filter((x) => !x.tmdb_id).length;
+    const confirmMsg =
+      `Push ${itemsToPush.length} ${modeLabel} movie(s) to your library logs?` +
+      (unmatchedCount > 0
+        ? `\n\n(${unmatchedCount} unmatched item(s) will be auto-matched if found; any unresolved items will stay in Pending.)`
+        : '');
+
+    if (!confirm(confirmMsg)) return;
+
+    this.state._bulkPushing = true;
+    this.updateBulkUI(this.getFilteredPending());
+
+    let loggedCount = 0;
+    let unmatchedSkipped = 0;
+    let failedCount = 0;
+    const total = itemsToPush.length;
+
+    try {
+      for (let i = 0; i < total; i++) {
+        const item = itemsToPush[i];
+        this._showBulkBanner(`Logging ${i + 1} of ${total}: ${item.metadata?.title || item.movie_title}...`);
+
+        let tmdbId = item.tmdb_id;
+        if (!tmdbId) {
+          try {
+            const match = await Logit.Pending.searchBestMatch(item.movie_title, item.year, API, { priority: true });
+            if (match) {
+              tmdbId = String(match.id);
+              item.tmdb_id = tmdbId;
+            }
+          } catch (_) {}
+        }
+
+        if (!tmdbId) {
+          unmatchedSkipped++;
+          continue;
+        }
+
+        let detail = null;
+        try {
+          detail = await Logit.Search.tmdb(
+            'https://api.tmdb.org/3/movie/' +
+              tmdbId +
+              '?api_key=' +
+              API +
+              '&append_to_response=credits,images',
+            2,
+            { priority: true }
+          );
+        } catch (_) {}
+
+        if (!detail) {
+          failedCount++;
+          continue;
+        }
+
+        try {
+          const isRewatch = Boolean(item.is_rewatch || Logit.Utils.isRewatch(item));
+          const watchDate = item.watch_date || new Date().toISOString().slice(0, 10);
+          const rating = item.rating || '5';
+
+          const loggedMovie = await Logit.Pending.completePending(
+            item.id,
+            detail,
+            rating,
+            isRewatch,
+            watchDate,
+            this.state.libraryMovies
+          );
+
+          if (loggedMovie) {
+            this.state.libraryMovies.unshift(loggedMovie);
+          }
+          this.state.pending = this.state.pending.filter((x) => x.id !== item.id);
+          this.state.selectedIds.delete(item.id);
+          loggedCount++;
+        } catch (err) {
+          console.error('Failed bulk logging item:', item, err);
+          failedCount++;
+        }
+      }
+    } finally {
+      this.state._bulkPushing = false;
+      this.render();
+      Logit.Pending.updateBadges();
+
+      const parts = [`Logged ${loggedCount} movie(s) to your library.`];
+      if (unmatchedSkipped > 0) parts.push(`${unmatchedSkipped} could not be auto-matched (kept in Pending).`);
+      if (failedCount > 0) parts.push(`${failedCount} failed to save.`);
+      this._showBulkBanner(parts.join(' '), failedCount > 0 || unmatchedSkipped > 0 ? 'warn' : 'success');
+    }
   },
 
   async loadData() {
@@ -153,13 +452,18 @@ Logit.PendingPage = {
   render() {
     const esc = Logit.Utils.esc;
     const img = Logit.Utils.img;
-    const items = this.state.pending;
+    const allItems = this.state.pending;
 
     if (this.countPill) {
-      this.countPill.textContent = items.length;
+      this.countPill.textContent = allItems.length;
     }
 
-    if (items.length === 0) {
+    if (this.pendingToolbar) {
+      this.pendingToolbar.style.display = allItems.length > 0 ? 'flex' : 'none';
+    }
+
+    if (allItems.length === 0) {
+      this.state.selectedIds.clear();
       this.container.innerHTML = `
         <div class="pendingEmpty">
           <div class="pendingEmptyIcon">
@@ -176,19 +480,45 @@ Logit.PendingPage = {
       return;
     }
 
+    const items = this.getFilteredPending();
+    this.updateBulkUI(items);
+
+    if (items.length === 0) {
+      this.container.innerHTML = `
+        <div class="pendingEmpty">
+          <div class="pendingEmptyTitle">No Matching Pending Movies</div>
+          <p class="pendingEmptySubtitle">No entries matched &ldquo;${esc(this.state.searchQuery)}&rdquo;. Try searching a different movie title or date.</p>
+          <button type="button" class="changeMatchBtn" id="resetPendingSearchBtn">Clear Search</button>
+        </div>
+      `;
+      const resetBtn = document.getElementById('resetPendingSearchBtn');
+      if (resetBtn) {
+        resetBtn.onclick = () => {
+          if (this.pendingSearchInput) this.pendingSearchInput.value = '';
+          this.state.searchQuery = '';
+          if (this.clearPendingSearchBtn) this.clearPendingSearchBtn.classList.remove('visible');
+          this.render();
+        };
+      }
+      return;
+    }
+
     this.container.innerHTML = '';
     const fragment = document.createDocumentFragment();
 
     items.forEach((item) => {
+      const isSelected = this.state.selectedIds.has(item.id);
       const card = document.createElement('div');
-      card.className = 'pendingCard';
+      card.className = 'pendingCard' + (isSelected ? ' selected' : '');
       card.dataset.id = item.id;
 
       const meta = item.metadata || {};
       const posterPath = meta.poster_path || '';
       const posterUrl = posterPath ? img(posterPath, 'w185') : Logit.POSTER_FALLBACK;
       const displayTitle = meta.title || item.movie_title || 'Untitled';
-      const releaseYear = (meta.release_date || '').slice(0, 4) || item.year || '';
+      const releaseDate = meta.release_date || '';
+      const releaseYear = releaseDate.slice(0, 4) || item.year || '';
+      const releaseLabel = releaseDate || releaseYear;
       const isMatched = item.status === 'matched' || !!item.tmdb_id;
 
       // Rating chip
@@ -196,19 +526,19 @@ Logit.PendingPage = {
         ? `<span class="metaItemChip ratingChip">★ ${parseFloat(item.rating).toFixed(1)}</span>`
         : '';
 
-      // Date chip
+      // Watch Date chip
       let dateText = item.watch_date || '';
       if (dateText) {
         try {
           const d = new Date(dateText);
           if (!isNaN(d.getTime())) {
             const short = Logit.Utils.formatDateShort(d);
-            dateText = short.month + ' ' + short.day;
+            dateText = short.month + ' ' + short.day + ', ' + d.getFullYear();
           }
         } catch (_) {}
       }
       const dateBadge = dateText
-        ? `<span class="metaItemChip"><svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg> ${esc(dateText)}</span>`
+        ? `<span class="metaItemChip" title="Watch date: ${esc(item.watch_date || '')}"><svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg> ${esc(dateText)}</span>`
         : '';
 
       // Rewatch chip
@@ -219,13 +549,14 @@ Logit.PendingPage = {
 
       card.innerHTML = `
         <div class="pendingPosterWrap" data-action="match" title="Click to change movie match" style="cursor:pointer;">
+          <button type="button" class="pendingSelectBtn ${isSelected ? 'checked' : ''}" data-action="select" aria-label="Select ${esc(displayTitle)}" title="Select for bulk push"></button>
           <img class="pendingPosterImg" src="${esc(posterUrl)}" alt="${esc(displayTitle)}" onerror="Logit.Utils.handleImgError(this)" loading="lazy" />
         </div>
         <div class="pendingInfo">
           <div class="pendingTitleRow">
             <div class="pendingMovieTitle">
               ${esc(displayTitle)}
-              ${releaseYear ? `<span class="pendingYear">(${releaseYear})</span>` : ''}
+              ${releaseLabel ? `<span class="pendingYear" title="Release date">(${esc(releaseLabel)})</span>` : ''}
             </div>
             <span class="statusBadge ${isMatched ? 'matched' : 'pending'}">
               ${isMatched ? 'Matched' : 'Needs Match'}
@@ -252,6 +583,10 @@ Logit.PendingPage = {
       `;
 
       // Event handlers
+      card.querySelector('[data-action="select"]').onclick = (e) => {
+        e.stopPropagation();
+        this.toggleSelection(item.id);
+      };
       card.querySelector('[data-action="log"]').onclick = () => this.handleLogMovie(item);
       card.querySelector('[data-action="edit"]').onclick = () => this.openEditModal(item);
       card.querySelectorAll('[data-action="match"]').forEach((el) => {
@@ -546,6 +881,10 @@ Logit.PendingPage = {
     this.state.activeMatchItem = item;
     const initialQuery = item.movie_title || item.title || item.metadata?.title || item.raw_input || '';
     this.matchInput.value = initialQuery;
+    if (this.matchYearInput) {
+      // Only pre-fill year filter when item wasn't already auto-matched (so wrong auto-match years don't hide the real movie)
+      this.matchYearInput.value = !item.tmdb_id && item.year ? item.year : '';
+    }
     if (this.clearMatchSearchBtn) {
       this.clearMatchSearchBtn.classList.toggle('visible', initialQuery.length > 0);
     }
@@ -569,6 +908,7 @@ Logit.PendingPage = {
     document.body.classList.remove('no-scroll');
     this.state.activeMatchItem = null;
     this.state._applyingMatch = false;
+    if (this.matchYearInput) this.matchYearInput.value = '';
     this.matchResults.innerHTML = '';
   },
 
@@ -622,8 +962,22 @@ Logit.PendingPage = {
 
     try {
       const activeItem = this.state.activeMatchItem;
-      const hintYear = activeItem && activeItem.year && q === activeItem.movie_title ? activeItem.year : null;
-      const searchRes = await Logit.Pending.searchMovies(q, hintYear, API, { priority: true });
+      const yearFilterRaw = this.matchYearInput ? this.matchYearInput.value.trim() : '';
+      const parsedFilter = yearFilterRaw ? Logit.Pending.parseSearchQuery('x ' + yearFilterRaw) : null;
+      const explicitYear = yearFilterRaw
+        ? (parsedFilter && (parsedFilter.year || parsedFilter.trailingYear)) || (/^\d{4}$/.test(yearFilterRaw) ? yearFilterRaw : null)
+        : null;
+      const explicitDate =
+        parsedFilter && parsedFilter.dateHint
+          ? parsedFilter.dateHint
+          : /^\d{4}-\d{2}-\d{2}$/.test(yearFilterRaw)
+            ? yearFilterRaw
+            : null;
+      const hintYear = explicitYear || (activeItem && activeItem.year && q === activeItem.movie_title ? activeItem.year : null);
+      const searchRes = await Logit.Pending.searchMovies(q, hintYear, API, {
+        priority: true,
+        date: explicitDate
+      });
 
       // Ignore stale results if user kept typing or closed modal
       if (seq !== this.state._matchSearchSeq) return;
@@ -644,7 +998,7 @@ Logit.PendingPage = {
         this.matchResults.innerHTML = `
           <div class="matchEmptyState">
             <div>No movies found linking to &ldquo;${Logit.Utils.esc(q)}&rdquo;.</div>
-            <div style="font-size:11px;opacity:0.7;">Try fewer words, check spelling, or include the release year.</div>
+            <div style="font-size:11px;opacity:0.7;">Try fewer words, check spelling, or include the release year/date.</div>
           </div>
         `;
         return;
@@ -658,7 +1012,7 @@ Logit.PendingPage = {
         const isCurrent = currentTmdbId && String(m.id) === currentTmdbId;
         itemEl.className = 'matchResultItem' + (isCurrent ? ' selectedMatch' : '');
         const posterUrl = m.poster_path ? Logit.Utils.img(m.poster_path, 'w92') : Logit.POSTER_FALLBACK;
-        const year = (m.release_date || '').slice(0, 4);
+        const releaseDate = m.release_date || '';
         const origDiff =
           m.original_title && m.original_title.toLowerCase() !== (m.title || '').toLowerCase()
             ? ' · ' + m.original_title
@@ -668,7 +1022,7 @@ Logit.PendingPage = {
           <img class="matchResultPoster" src="${Logit.Utils.esc(posterUrl)}" alt="" onerror="Logit.Utils.handleImgError(this)" />
           <div class="matchResultInfo">
             <div class="matchResultTitle">${Logit.Utils.esc(m.title)}${isCurrent ? ' ✓' : ''}</div>
-            <div class="matchResultYear">${year ? year : 'Unknown year'}${Logit.Utils.esc(origDiff)}</div>
+            <div class="matchResultYear">${releaseDate ? Logit.Utils.esc(releaseDate) : 'Unknown date'}${Logit.Utils.esc(origDiff)}</div>
             ${m.overview ? `<div class="matchResultOverview">${Logit.Utils.esc(m.overview)}</div>` : ''}
           </div>
         `;

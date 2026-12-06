@@ -214,7 +214,7 @@ async function runAllTests() {
     assert.notStrictEqual(userAKey, anonKey);
   });
 
-  test('parseSearchQuery handles IMDb IDs, parenthesized years, and trailing years', () => {
+  test('parseSearchQuery handles IMDb IDs, parenthesized years, trailing years, and full dates', () => {
     const q1 = Pending.parseSearchQuery('Interstellar (2014)');
     assert.strictEqual(q1.cleanQuery, 'Interstellar');
     assert.strictEqual(q1.year, '2014');
@@ -225,6 +225,40 @@ async function runAllTests() {
 
     const q3 = Pending.parseSearchQuery('tt1375666');
     assert.strictEqual(q3.imdbId, 'tt1375666');
+
+    const q4 = Pending.parseSearchQuery('Dune 2021-10-22');
+    assert.strictEqual(q4.cleanQuery, 'Dune');
+    assert.strictEqual(q4.year, '2021');
+    assert.strictEqual(q4.dateHint, '2021-10-22');
+
+    const q5 = Pending.parseSearchQuery('Oldboy 21/11/2003');
+    assert.strictEqual(q5.cleanQuery, 'Oldboy');
+    assert.strictEqual(q5.year, '2003');
+    assert.strictEqual(q5.dateHint, '2003-11-21');
+  });
+
+  test('scoreMatch distinguishes same-name movies by release year and exact release date', () => {
+    const dune1984 = {
+      id: 841,
+      title: 'Dune',
+      original_title: 'Dune',
+      release_date: '1984-12-14',
+      vote_count: 3000,
+      popularity: 35,
+      poster_path: '/dune1984.jpg'
+    };
+    const dune2021 = {
+      id: 438631,
+      title: 'Dune',
+      original_title: 'Dune',
+      release_date: '2021-09-15',
+      vote_count: 12000,
+      popularity: 95,
+      poster_path: '/dune2021.jpg'
+    };
+
+    assert.ok(Pending.scoreMatch(dune1984, 'Dune', '1984') > Pending.scoreMatch(dune2021, 'Dune', '1984'));
+    assert.ok(Pending.scoreMatch(dune2021, 'Dune', '2021', '2021-09-15') > Pending.scoreMatch(dune1984, 'Dune', '2021', '2021-09-15'));
   });
 
   test('scoreMatch prioritizes exact & word-linked popular movies over obscure partial hits', () => {
@@ -377,6 +411,63 @@ async function runAllTests() {
       global.navigator = prevNav;
       global.Logit.Auth = prevAuth;
       global.Logit.Supabase = prevSupabase;
+    }
+  });
+
+  await testAsync('completePending treats same-name different tmdb_id as 1st Watch and same tmdb_id as Rewatch', async () => {
+    const savedMovies = [];
+    const prevFactory = global.Logit.MovieFactory;
+    const prevStorage = global.Logit.Storage;
+    const prevLS = global.localStorage;
+    const prevNav = global.navigator;
+
+    const store = {};
+    global.localStorage = {
+      getItem: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
+      setItem: (k, v) => { store[k] = String(v); },
+      removeItem: (k) => { delete store[k]; }
+    };
+    global.navigator = { onLine: false };
+    global.Logit.MovieFactory = {
+      generateUUID: () => 'uuid-test',
+      fromTMDB: (d, r, w, date) => ({ id: 'uuid-test', tmdb_id: String(d.id), t: d.title, r, w, d: date })
+    };
+    global.Logit.Storage = {
+      async saveMovie(m) {
+        savedMovies.push(m);
+        return m;
+      }
+    };
+
+    try {
+      const existingLib = [{ id: 'm1', t: 'Dune', tmdb_id: '841', yr: '1984', w: '1st Watch' }];
+
+      // Logging Dune (2021) - same name, different TMDB ID -> 1st Watch
+      const m2021 = await Pending.completePending(
+        'p1',
+        { id: 438631, title: 'Dune', release_date: '2021-09-15', poster_path: '/d21.jpg', genres: [] },
+        '4.5',
+        false,
+        '2026-12-06',
+        existingLib
+      );
+      assert.strictEqual(m2021.w, '1st Watch');
+
+      // Logging Dune (1984) again - same TMDB ID -> Rewatch · 2x
+      const m1984Rewatch = await Pending.completePending(
+        'p2',
+        { id: 841, title: 'Dune', release_date: '1984-12-14', poster_path: '/d84.jpg', genres: [] },
+        '4',
+        false,
+        '2026-12-06',
+        existingLib
+      );
+      assert.strictEqual(m1984Rewatch.w, 'Rewatch · 2x');
+    } finally {
+      global.Logit.MovieFactory = prevFactory;
+      global.Logit.Storage = prevStorage;
+      global.localStorage = prevLS;
+      global.navigator = prevNav;
     }
   });
 

@@ -85,6 +85,188 @@
   color: #fff;
 }
 
+/* ========= SEARCH & BULK ACTIONS TOOLBAR ========= */
+.pendingToolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.pendingSearchWrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.pendingSearchIcon {
+  position: absolute;
+  left: 12px;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.pendingSearchInput {
+  width: 100%;
+  height: 40px;
+  background: var(--surface2);
+  border: 0.5px solid var(--border);
+  border-radius: 11px;
+  padding: 0 36px 0 36px;
+  color: #fff;
+  font-size: 13.5px;
+  font-family: inherit;
+  outline: none;
+  transition: border-color 0.15s ease;
+}
+
+.pendingSearchInput:focus {
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.pendingBulkBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pendingBulkLeft {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pendingBulkRight {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bulkSelectBtn {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 0.5px solid var(--border);
+  color: #ddd;
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  font-family: inherit;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.bulkSelectBtn:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.bulkCheckIcon {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  border: 1.5px solid rgba(255, 255, 255, 0.45);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.bulkSelectBtn.active .bulkCheckIcon {
+  background: #fff;
+  border-color: #fff;
+}
+
+.bulkSelectBtn.active .bulkCheckIcon::after {
+  content: '';
+  width: 4px;
+  height: 7px;
+  border: solid #000;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+  margin-top: -1px;
+}
+
+.selectedCountText {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.pushSelectedBtn {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 8px;
+  background: rgba(48, 209, 88, 0.16);
+  border: 0.5px solid rgba(48, 209, 88, 0.4);
+  color: var(--green);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  font-family: inherit;
+  transition: opacity 0.15s ease, background 0.15s ease;
+}
+
+.pushSelectedBtn:hover:not(:disabled) {
+  background: rgba(48, 209, 88, 0.25);
+}
+
+.pushSelectedBtn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.pushAllBtn {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 8px;
+  background: #fff;
+  border: none;
+  color: #000;
+  font-size: 12px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  font-family: inherit;
+  transition: opacity 0.15s ease;
+}
+
+.pushAllBtn:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.pushAllBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.bulkStatusBanner {
+  font-size: 12.5px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 0.5px solid rgba(255, 255, 255, 0.12);
+  color: #fff;
+}
+
+.bulkStatusBanner.success {
+  background: rgba(48, 209, 88, 0.14);
+  border-color: rgba(48, 209, 88, 0.35);
+  color: var(--green);
+}
+
+.bulkStatusBanner.warn {
+  background: rgba(255, 149, 0, 0.14);
+  border-color: rgba(255, 149, 0, 0.35);
+  color: #ff9500;
+}
+
 /* ========= PENDING LIST & CARDS ========= */
 .pendingGrid {
   display: flex;
@@ -100,11 +282,53 @@
   display: flex;
   gap: 14px;
   position: relative;
-  transition: transform 0.15s ease, border-color 0.15s ease;
+  transition: transform 0.15s ease, border-color 0.15s ease, background 0.15s ease;
 }
 
 .pendingCard:hover {
   border-color: rgba(255, 255, 255, 0.16);
+}
+
+.pendingCard.selected {
+  border-color: rgba(48, 209, 88, 0.55);
+  background: rgba(48, 209, 88, 0.06);
+}
+
+.pendingSelectBtn {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 3;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  border: 1.5px solid rgba(255, 255, 255, 0.65);
+  background: rgba(0, 0, 0, 0.65);
+  color: #000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+}
+
+.pendingSelectBtn:active {
+  transform: scale(0.92);
+}
+
+.pendingSelectBtn.checked {
+  background: var(--green);
+  border-color: var(--green);
+}
+
+.pendingSelectBtn.checked::after {
+  content: '';
+  width: 5px;
+  height: 9px;
+  border: solid #000;
+  border-width: 0 2.2px 2.2px 0;
+  transform: rotate(45deg);
+  margin-top: -2px;
 }
 
 /* Poster */
@@ -555,6 +779,18 @@
   margin-top: 6px;
 }
 
+.matchSearchRow {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.matchYearInput {
+  width: 110px;
+  flex-shrink: 0;
+  font-size: 13px;
+}
+
 /* Auto responsive layout for mobile */
 @media (max-width: 600px) {
   .pendingCard {
@@ -567,5 +803,8 @@
   }
   .pendingMovieTitle {
     font-size: 14.5px;
+  }
+  .matchYearInput {
+    width: 96px;
   }
 }
