@@ -1,7 +1,14 @@
 if (typeof window !== 'undefined') {
   window.Logit = window.Logit || {};
+} else if (typeof global !== 'undefined') {
+  global.Logit = global.Logit || {};
 }
-var Logit = typeof window !== 'undefined' ? window.Logit : {};
+var Logit =
+  typeof window !== 'undefined'
+    ? window.Logit
+    : typeof global !== 'undefined'
+      ? global.Logit
+      : {};
 
 /**
  * Log!t Pending System
@@ -374,7 +381,8 @@ Logit.Pending = {
   },
 
   /**
-   * Update an existing pending movie.
+   * Update an existing pending movie in both local offline queue (if present) and cloud.
+   * Preserves existing metadata keys unless explicitly overridden.
    * @param {string} id
    * @param {Object} updates
    * @returns {Promise<Object>}
@@ -384,49 +392,110 @@ Logit.Pending = {
     const userId = this._getUserId();
     const now = new Date().toISOString();
 
+    const offline = this.getOfflinePending(userId);
+    const offlineIdx = offline.findIndex((x) => x.id === id);
+    const existingOffline = offlineIdx !== -1 ? offline[offlineIdx] : null;
+
     // Clean updates payload
     const safeUpdates = { updated_at: now };
     if (updates.status !== undefined) safeUpdates.status = updates.status;
     if (updates.tmdb_id !== undefined) safeUpdates.tmdb_id = updates.tmdb_id ? String(updates.tmdb_id) : null;
-    if (updates.movie_title !== undefined) safeUpdates.movie_title = updates.movie_title;
-    else if (updates.title !== undefined) safeUpdates.movie_title = updates.title;
-    if (updates.rating !== undefined) safeUpdates.rating = updates.rating !== null ? String(updates.rating) : null;
-    if (updates.watch_date !== undefined) safeUpdates.watch_date = updates.watch_date;
-    else if (updates.watchDate !== undefined) safeUpdates.watch_date = updates.watchDate;
+    if (updates.movie_title !== undefined) safeUpdates.movie_title = String(updates.movie_title).trim();
+    else if (updates.title !== undefined) safeUpdates.movie_title = String(updates.title).trim();
+    if (updates.rating !== undefined) {
+      safeUpdates.rating = updates.rating !== null && updates.rating !== '' ? String(updates.rating) : null;
+    }
+    if (updates.watch_date !== undefined) safeUpdates.watch_date = updates.watch_date || null;
+    else if (updates.watchDate !== undefined) safeUpdates.watch_date = updates.watchDate || null;
 
-    // Metadata updates
+    // Merge metadata safely so year / is_rewatch / poster fields are not accidentally wiped
     if (updates.metadata || updates.year !== undefined || updates.is_rewatch !== undefined || updates.isRewatch !== undefined) {
-      safeUpdates.metadata = Object.assign({}, updates.metadata || {});
+      safeUpdates.metadata = Object.assign(
+        {},
+        existingOffline ? existingOffline.metadata || {} : {},
+        updates.metadata || {}
+      );
       if (updates.year !== undefined) safeUpdates.metadata.year = updates.year;
       if (updates.is_rewatch !== undefined) safeUpdates.metadata.is_rewatch = Boolean(updates.is_rewatch);
       else if (updates.isRewatch !== undefined) safeUpdates.metadata.is_rewatch = Boolean(updates.isRewatch);
     }
 
-    if (!client || !userId || !navigator.onLine) {
-      const offline = this.getOfflinePending(userId);
-      const idx = offline.findIndex((x) => x.id === id);
-      if (idx !== -1) {
-        offline[idx] = Object.assign({}, offline[idx], safeUpdates, {
-          title: safeUpdates.movie_title || offline[idx].title,
-          year: safeUpdates.metadata?.year || offline[idx].year,
-          is_rewatch: safeUpdates.metadata?.is_rewatch !== undefined ? safeUpdates.metadata.is_rewatch : offline[idx].is_rewatch
-        });
-        this.setOfflinePending(offline, userId);
-      }
-      this.updateBadges();
-      return safeUpdates;
+    // Always keep offline copy in sync if present
+    let updatedOfflineItem = null;
+    if (offlineIdx !== -1) {
+      const prev = offline[offlineIdx];
+      const mergedMeta = safeUpdates.metadata ? safeUpdates.metadata : prev.metadata || {};
+      updatedOfflineItem = this.deserializeFromCloud(
+        Object.assign({}, prev, safeUpdates, {
+          movie_title: safeUpdates.movie_title || prev.movie_title,
+          metadata: mergedMeta
+        })
+      );
+      updatedOfflineItem._syncStatus = prev._syncStatus || 'local';
+      offline[offlineIdx] = updatedOfflineItem;
+      this.setOfflinePending(offline, userId);
     }
 
-    const { data, error } = await client
-      .from('pending_movies')
-      .update(safeUpdates)
-      .eq('id', id)
-      .eq('user_id', userId)
-      .select();
+    if (!client || !userId || !navigator.onLine) {
+      this.updateBadges();
+      return updatedOfflineItem || safeUpdates;
+    }
 
-    if (error) throw new Error(error.message);
-    this.updateBadges();
-    return (data && data[0]) ? this.deserializeFromCloud(data[0]) : safeUpdates;
+    try {
+      const { data, error } = await client
+        .from('pending_movies')
+        .update(safeUpdates)
+        .eq('id', id)
+        .eq('user_id', userId)
+        .select();
+
+      if (error) throw new Error(error.message);
+
+      if (data && data.length > 0) {
+        // Cloud updated successfully; remove duplicate from offline queue if present
+        if (offlineIdx !== -1) {
+          const remaining = this.getOfflinePending(userId).filter((x) => x.id !== id);
+          this.setOfflinePending(remaining, userId);
+        }
+        const saved = this.deserializeFromCloud(data[0]);
+        saved._syncStatus = 'cloud';
+        this.updateBadges();
+        return saved;
+      }
+
+      // 0 rows matched in cloud (e.g., item lived only in offline queue); attempt upsert
+      if (updatedOfflineItem) {
+        try {
+          const payload = this.serializeForCloud(updatedOfflineItem, userId);
+          const { data: upserted, error: upsertErr } = await client
+            .from('pending_movies')
+            .upsert([payload], { onConflict: 'id' })
+            .select();
+          if (!upsertErr && upserted && upserted.length > 0) {
+            const remaining = this.getOfflinePending(userId).filter((x) => x.id !== id);
+            this.setOfflinePending(remaining, userId);
+            const saved = this.deserializeFromCloud(upserted[0]);
+            saved._syncStatus = 'cloud';
+            this.updateBadges();
+            return saved;
+          }
+        } catch (syncErr) {
+          console.warn('Pending upsert fallback failed, keeping local update:', syncErr);
+        }
+        this.updateBadges();
+        return updatedOfflineItem;
+      }
+
+      this.updateBadges();
+      return safeUpdates;
+    } catch (err) {
+      if (updatedOfflineItem) {
+        console.warn('Cloud pending update failed, saved locally:', err.message);
+        this.updateBadges();
+        return updatedOfflineItem;
+      }
+      throw err;
+    }
   },
 
   /**
@@ -489,10 +558,17 @@ Logit.Pending = {
       await this.updatePending(pendingId, {
         status: 'completed',
         tmdb_id: String(tmdbDetail.id),
+        movie_title: tmdbDetail.title,
+        rating: rating || '5',
+        watch_date: watchDate || new Date().toISOString().slice(0, 10),
+        is_rewatch: Boolean(isRewatch),
+        year: (tmdbDetail.release_date || '').slice(0, 4) || null,
         metadata: {
           title: tmdbDetail.title,
           release_date: tmdbDetail.release_date || '',
-          poster_path: tmdbDetail.poster_path || ''
+          poster_path: tmdbDetail.poster_path || '',
+          year: (tmdbDetail.release_date || '').slice(0, 4) || null,
+          is_rewatch: Boolean(isRewatch)
         }
       });
     } catch (e) {
@@ -504,27 +580,455 @@ Logit.Pending = {
   },
 
   /**
-   * Fast TMDB search helper to find the most likely match.
+   * Normalize text for resilient movie title comparison.
+   * @param {string} str
+   * @returns {string}
+   */
+  _normalizeText(str) {
+    return String(str || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/['’`]/g, '')
+      .replace(/&/g, ' and ')
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  },
+
+  /**
+   * Map sequel numbers, Roman numerals, and number words to canonical tokens.
+   * Avoids mapping standalone "i" or leading "v" to prevent false positives like "I, Robot" or "V for Vendetta".
+   * @param {string} token
+   * @param {number} idx
+   * @returns {string}
+   */
+  _canonicalSequelToken(token, idx) {
+    const map = {
+      '2': '2', ii: '2', two: '2',
+      '3': '3', iii: '3', three: '3',
+      '4': '4', iv: '4', four: '4',
+      '5': '5', five: '5',
+      '6': '6', vi: '6', six: '6',
+      '7': '7', vii: '7', seven: '7',
+      '8': '8', viii: '8', eight: '8'
+    };
+    if (token === 'v' && idx > 0) return '5';
+    return map[token] || token;
+  },
+
+  /**
+   * Parse a search query for optional IMDb ID, parenthesized year, or trailing release year.
+   * @param {string} rawQuery
+   * @returns {{ raw: string, cleanQuery: string, year: string|null, withoutTrailingYear: string, trailingYear: string|null, imdbId: string|null }}
+   */
+  parseSearchQuery(rawQuery) {
+    const trimmed = String(rawQuery || '').trim();
+    if (!trimmed) {
+      return {
+        raw: '',
+        cleanQuery: '',
+        year: null,
+        withoutTrailingYear: '',
+        trailingYear: null,
+        imdbId: null
+      };
+    }
+
+    const imdbMatch = trimmed.match(/\b(tt\d{7,})\b/i);
+    if (imdbMatch) {
+      return {
+        raw: trimmed,
+        cleanQuery: trimmed,
+        year: null,
+        withoutTrailingYear: trimmed,
+        trailingYear: null,
+        imdbId: imdbMatch[1].toLowerCase()
+      };
+    }
+
+    let working = trimmed;
+    let year = null;
+    const parenYearMatch = working.match(/\((\d{4})\)/);
+    if (parenYearMatch) {
+      const yr = parseInt(parenYearMatch[1], 10);
+      if (yr >= 1888 && yr <= 2040) {
+        year = String(yr);
+        working = working.replace(parenYearMatch[0], ' ').replace(/\s+/g, ' ').trim();
+      }
+    }
+
+    let withoutTrailingYear = working;
+    let trailingYear = null;
+    if (!year) {
+      const trailingMatch = working.match(/^(.+?)\s+(19\d{2}|20[0-3]\d)$/);
+      if (trailingMatch && trailingMatch[1].trim().length >= 2) {
+        withoutTrailingYear = trailingMatch[1].trim();
+        trailingYear = trailingMatch[2];
+      }
+    }
+
+    return {
+      raw: trimmed,
+      cleanQuery: working,
+      year,
+      withoutTrailingYear,
+      trailingYear,
+      imdbId: null
+    };
+  },
+
+  /**
+   * Evaluate how well a TMDB movie candidate matches a search query and optional year.
+   * @param {Object} movie
+   * @param {string} query
+   * @param {string|null} [targetYear]
+   * @returns {{ score: number, wordCoverage: number, linkedWords: number, exact: boolean }}
+   */
+  evaluateMatch(movie, query, targetYear = null) {
+    if (!movie) return { score: -9999, wordCoverage: 0, linkedWords: 0, exact: false };
+
+    const titleNorm = this._normalizeText(movie.title || '');
+    const origNorm = this._normalizeText(movie.original_title || '');
+    const queryNorm = this._normalizeText(query || '');
+
+    if (!queryNorm) {
+      const votes = movie.vote_count || 0;
+      const pop = movie.popularity || 0;
+      return {
+        score: Math.log10(votes + 1) * 50 + Math.log10(pop + 1) * 25,
+        wordCoverage: 0,
+        linkedWords: 0,
+        exact: false
+      };
+    }
+
+    const titleCompact = titleNorm.replace(/\s+/g, '');
+    const origCompact = origNorm.replace(/\s+/g, '');
+    const queryCompact = queryNorm.replace(/\s+/g, '');
+
+    const stripArticle = (s) => s.replace(/^(the|a|an)\s+/i, '').trim();
+    const titleNoArt = stripArticle(titleNorm);
+    const origNoArt = stripArticle(origNorm);
+    const queryNoArt = stripArticle(queryNorm);
+
+    const qTokens = queryNorm.split(' ').filter(Boolean);
+    const tTokens = titleNorm.split(' ').filter(Boolean);
+    const oTokens = origNorm.split(' ').filter(Boolean);
+
+    const countLinked = (candidateTokens) => {
+      if (qTokens.length === 0 || candidateTokens.length === 0) return 0;
+      const canonCandidate = candidateTokens.map((t, i) => this._canonicalSequelToken(t, i));
+      let hits = 0;
+      qTokens.forEach((qt, qi) => {
+        const qCanon = this._canonicalSequelToken(qt, qi);
+        const matched = candidateTokens.some((tt, ti) => {
+          const tCanon = canonCandidate[ti];
+          if (tt === qt || tCanon === qCanon) return true;
+          if (qt.length >= 2 && tt.startsWith(qt)) return true;
+          if (qt.length >= 3 && tt.includes(qt)) return true;
+          if (tt.length >= 3 && qt.includes(tt)) return true;
+          return false;
+        });
+        if (matched) hits++;
+      });
+      return hits;
+    };
+
+    const titleHits = countLinked(tTokens);
+    const origHits = countLinked(oTokens);
+    const linkedWords = Math.max(titleHits, origHits);
+    const wordCoverage = qTokens.length > 0 ? linkedWords / qTokens.length : 0;
+
+    let score = 0;
+    let exact = false;
+
+    if (titleNorm === queryNorm || (queryCompact.length >= 3 && titleCompact === queryCompact)) {
+      score += 1200;
+      exact = true;
+    } else if (origNorm === queryNorm || (queryCompact.length >= 3 && origCompact === queryCompact)) {
+      score += 1000;
+      exact = true;
+    } else if (queryNoArt && (titleNoArt === queryNoArt || origNoArt === queryNoArt)) {
+      score += 750;
+      exact = true;
+    } else if (titleNorm.startsWith(queryNorm) || (queryCompact.length >= 4 && titleCompact.startsWith(queryCompact))) {
+      score += 450;
+    } else if (titleNorm.includes(queryNorm) || (queryCompact.length >= 4 && titleCompact.includes(queryCompact))) {
+      score += 300;
+    } else if (origNorm.includes(queryNorm)) {
+      score += 220;
+    }
+
+    if (wordCoverage >= 1) {
+      score += 350;
+    } else if (wordCoverage > 0) {
+      score += Math.round(wordCoverage * 220);
+    } else {
+      score -= 350;
+    }
+
+    // Prefer tighter title lengths when multiple movies share prefix words (e.g. "Dune" vs "Dune: Part Two")
+    if (tTokens.length > qTokens.length) {
+      score -= Math.min(120, (tTokens.length - qTokens.length) * 15);
+    }
+
+    // Release year alignment
+    const movieYear = (movie.release_date || '').slice(0, 4);
+    if (targetYear && movieYear) {
+      const diff = Math.abs(parseInt(movieYear, 10) - parseInt(targetYear, 10));
+      if (diff === 0) score += 260;
+      else if (diff === 1) score += 80;
+      else score -= 100;
+    }
+
+    // Popularity & vote count signal prevents obscure 0-vote shorts from beating real films
+    const votes = movie.vote_count || 0;
+    const pop = movie.popularity || 0;
+    score += Math.min(200, Math.log10(votes + 1) * 50);
+    score += Math.min(80, Math.log10(pop + 1) * 25);
+
+    // Poster tie-breaker
+    score += movie.poster_path ? 30 : -20;
+
+    return { score, wordCoverage, linkedWords, exact };
+  },
+
+  /**
+   * Score a TMDB movie candidate against a search query.
+   * @param {Object} movie
+   * @param {string} query
+   * @param {string|null} [targetYear]
+   * @returns {number}
+   */
+  scoreMatch(movie, query, targetYear = null) {
+    return this.evaluateMatch(movie, query, targetYear).score;
+  },
+
+  /**
+   * Generate fallback query strings when a primary TMDB search yields weak or empty results.
+   * @param {Object} parsed
+   * @param {string|null} explicitYear
+   * @returns {Array<{ query: string, year: string|null }>}
+   */
+  _buildFallbackSearches(parsed, explicitYear) {
+    const attempts = [];
+    const seen = new Set();
+    const push = (q, y) => {
+      const clean = String(q || '').trim();
+      if (!clean) return;
+      const key = clean.toLowerCase() + '|' + (y || '');
+      if (seen.has(key)) return;
+      seen.add(key);
+      attempts.push({ query: clean, year: y || null });
+    };
+
+    const baseQuery = parsed.cleanQuery;
+    const baseYear = explicitYear || parsed.year || null;
+    // Mark primary as already tried
+    seen.add(baseQuery.toLowerCase() + '|' + (baseYear || ''));
+
+    // 1. Retry without year constraint if a year was applied
+    if (baseYear) {
+      push(baseQuery, null);
+    }
+
+    // 2. Trailing unparenthesized year (e.g. "Interstellar 2014")
+    if (parsed.trailingYear) {
+      push(parsed.withoutTrailingYear, parsed.trailingYear);
+      push(parsed.withoutTrailingYear, null);
+    }
+
+    // 3. Punctuation / connector cleanup
+    const noPunct = baseQuery.replace(/[:\-–—.,!?/]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (noPunct && noPunct !== baseQuery) {
+      push(noPunct, baseYear);
+      if (baseYear) push(noPunct, null);
+    }
+
+    if (/\band\b/i.test(baseQuery)) {
+      push(baseQuery.replace(/\band\b/gi, '&'), baseYear);
+    } else if (baseQuery.includes('&')) {
+      push(baseQuery.replace(/&/g, 'and'), baseYear);
+    }
+
+    // 4. Sequel expansion (e.g. "Dune 2" -> "Dune Part Two", "Dune")
+    const sequelMatch = baseQuery.match(/^(.+?)\s+([2-5])$/);
+    if (sequelMatch) {
+      const wordMap = { '2': 'Two', '3': 'Three', '4': 'Four', '5': 'Five' };
+      const stem = sequelMatch[1].trim();
+      push(stem + ' Part ' + wordMap[sequelMatch[2]], baseYear);
+      push(stem, baseYear);
+    }
+
+    // 5. Drop filler words or relax long multi-word queries
+    const filler = new Set(['movie', 'film', 'cinema', 'watch', 'watched', 'the', 'a', 'an']);
+    const words = noPunct.split(' ').filter(Boolean);
+    const coreWords = words.filter((w) => !filler.has(w.toLowerCase()));
+    if (coreWords.length > 0 && coreWords.join(' ') !== noPunct) {
+      push(coreWords.join(' '), baseYear);
+    }
+    if (coreWords.length >= 3) {
+      push(coreWords.slice(0, 2).join(' '), null);
+    }
+
+    // 6. Single joined word fallback (e.g. "spiderman" -> "spider")
+    if (words.length === 1 && words[0].length >= 8) {
+      push(words[0].slice(0, 6), baseYear);
+    }
+
+    return attempts;
+  },
+
+  /**
+   * Search TMDB movies with smart query parsing, fallbacks, deduplication, and word-linked ranking.
+   * @param {string} rawQuery
+   * @param {string|null} [explicitYear]
+   * @param {string} apiKey
+   * @param {Object} [options]
+   * @returns {Promise<{ results: Array, error: string|null, queryUsed: string }>}
+   */
+  async searchMovies(rawQuery, explicitYear, apiKey, options = {}) {
+    if (!rawQuery || !apiKey) {
+      return { results: [], error: null, queryUsed: '' };
+    }
+
+    const parsed = this.parseSearchQuery(rawQuery);
+    const searchOpts = { priority: options.priority !== false };
+
+    // Direct IMDb lookup
+    if (parsed.imdbId) {
+      const findUrl =
+        'https://api.tmdb.org/3/find/' +
+        parsed.imdbId +
+        '?api_key=' +
+        apiKey +
+        '&external_source=imdb_id';
+      const findData = await Logit.Search.tmdb(findUrl, 2, searchOpts);
+      if (!findData) {
+        return { results: [], error: 'Could not reach TMDB. Check your connection.', queryUsed: parsed.imdbId };
+      }
+      return {
+        results: Array.isArray(findData.movie_results) ? findData.movie_results : [],
+        error: null,
+        queryUsed: parsed.imdbId
+      };
+    }
+
+    const primaryQuery = parsed.cleanQuery;
+    const primaryYear = explicitYear || parsed.year || null;
+    const scoringQuery = parsed.trailingYear ? parsed.withoutTrailingYear : primaryQuery;
+    const scoringYear = primaryYear || parsed.trailingYear || null;
+
+    const runQuery = async (q, y) => {
+      let url =
+        'https://api.tmdb.org/3/search/movie?api_key=' +
+        apiKey +
+        '&query=' +
+        encodeURIComponent(q) +
+        '&include_adult=false';
+      if (y) url += '&year=' + encodeURIComponent(y);
+      return Logit.Search.tmdb(url, 2, searchOpts);
+    };
+
+    const byId = new Map();
+    let anySuccess = false;
+
+    const addResults = (data) => {
+      if (!data) return;
+      anySuccess = true;
+      if (Array.isArray(data.results)) {
+        data.results.forEach((m) => {
+          if (m && m.id && !byId.has(m.id)) {
+            byId.set(m.id, m);
+          }
+        });
+      }
+    };
+
+    const primaryData = await runQuery(primaryQuery, primaryYear);
+    addResults(primaryData);
+
+    // Check if primary results have any solid word-linked match
+    const hasStrongHit = () => {
+      for (const m of byId.values()) {
+        const ev = this.evaluateMatch(m, scoringQuery, scoringYear);
+        if (ev.wordCoverage >= 0.5) return true;
+      }
+      return false;
+    };
+
+    if (byId.size === 0 || !hasStrongHit()) {
+      const fallbacks = this._buildFallbackSearches(parsed, explicitYear);
+      // Limit fallback network calls to keep search snappy
+      for (const fb of fallbacks.slice(0, 3)) {
+        const fbData = await runQuery(fb.query, fb.year);
+        addResults(fbData);
+        if (byId.size > 0 && hasStrongHit()) break;
+      }
+    }
+
+    if (!anySuccess) {
+      return {
+        results: [],
+        error: 'Could not reach TMDB. Check your connection or proxy mode.',
+        queryUsed: primaryQuery
+      };
+    }
+
+    const scored = Array.from(byId.values()).map((movie) => ({
+      movie,
+      eval: this.evaluateMatch(movie, scoringQuery, scoringYear)
+    }));
+
+    scored.sort((a, b) => b.eval.score - a.eval.score);
+
+    // Keep word-linked suggestions cleanly ahead; drop completely unlinked alias noise if enough linked matches exist
+    const linked = scored.filter((entry) => entry.eval.linkedWords > 0);
+    const finalList =
+      linked.length >= 3
+        ? linked.map((entry) => entry.movie)
+        : scored.map((entry) => entry.movie);
+
+    return {
+      results: finalList,
+      error: null,
+      queryUsed: scoringQuery
+    };
+  },
+
+  /**
+   * Smart TMDB search helper to find the most accurate movie match.
+   * Rejects totally unrelated results so unmatched titles stay flagged as "Needs Match".
    * @param {string} title
    * @param {string|null} year
    * @param {string} apiKey
+   * @param {Object} [options]
    * @returns {Promise<Object|null>}
    */
-  async searchBestMatch(title, year, apiKey) {
+  async searchBestMatch(title, year, apiKey, options = {}) {
     if (!title || !apiKey) return null;
-    let url =
-      'https://api.tmdb.org/3/search/movie?api_key=' +
-      apiKey +
-      '&query=' +
-      encodeURIComponent(title.trim());
-    if (year) url += '&year=' + year;
 
-    const data = await Logit.Search.tmdb(url);
-    if (!data || !data.results || data.results.length === 0) return null;
+    const searchRes = await this.searchMovies(title, year, apiKey, {
+      priority: Boolean(options && options.priority)
+    });
+    if (!searchRes || !searchRes.results || searchRes.results.length === 0) {
+      return null;
+    }
 
-    // Prioritize results with a poster
-    const withPoster = data.results.filter((r) => r.poster_path);
-    return withPoster.length > 0 ? withPoster[0] : data.results[0];
+    const parsed = this.parseSearchQuery(title);
+    const scoringQuery = parsed.trailingYear ? parsed.withoutTrailingYear : parsed.cleanQuery;
+    const scoringYear = year || parsed.year || parsed.trailingYear || null;
+
+    const best = searchRes.results[0];
+    const evaluation = this.evaluateMatch(best, scoringQuery, scoringYear);
+
+    // Require at least one linked word or high compact similarity before auto-matching
+    if (evaluation.linkedWords === 0 && !evaluation.exact && evaluation.score < 100) {
+      return null;
+    }
+
+    return best;
   },
 
   /**
@@ -586,6 +1090,7 @@ Logit.Pending = {
    * Update badge elements across the page.
    */
   async updateBadges() {
+    if (typeof document === 'undefined') return;
     try {
       const count = await this.getPendingCount();
       const badges = document.querySelectorAll('.pendingBadge, .listBadge[data-badge="pending"]');

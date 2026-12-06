@@ -101,13 +101,16 @@ Logit.Parser = {
     const watchDate = dateExtraction.dateStr;
     working = dateExtraction.remainingText.trim();
 
-    // Clean up "watched on", "watched at", "watched", "viewed", "saw" before checking rating
-    working = working.replace(/\b(watched(?:\s+(?:on|at))?|saw|viewed)\b/gi, ' ').trim();
+    // Clean up explicit logging phrases without stripping words that belong to titles (e.g. "Saw", "I Saw the Devil")
+    working = working
+      .replace(/^\s*(?:i\s+(?:just\s+)?(?:watched|viewed)|just\s+(?:watched|viewed)|watched(?:\s+(?:on|at))?)\s+(?=\S)/i, '')
+      .replace(/\s+\b(?:watched(?:\s+(?:on|at))?|viewed)\s*$/i, '')
+      .trim();
 
-    // 4. Standalone decimal or integer rating at end of string
-    // e.g. "Interstellar 4.5" or "The Prestige 5" (must be 0.5 - 5.0)
+    // 4. Standalone decimal rating at end of string (e.g. "Interstellar 4.5" or "The Prestige 5.0")
+    // Require a decimal point so sequel numbers like "Dune 2" or "Toy Story 4" are never misparsed as ratings.
     if (!rating) {
-      const trailingMatch = working.match(/(?:\s|^)([0-5](?:\.[05])?)\s*$/);
+      const trailingMatch = working.match(/(?:\s|^)([0-5]\.[05])\s*$/);
       if (trailingMatch) {
         const val = this._normalizeRating(parseFloat(trailingMatch[1]));
         if (val !== null && val >= 0.5 && val <= 5.0) {

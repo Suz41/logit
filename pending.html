@@ -27,7 +27,7 @@
     <link rel="stylesheet" href="css/modal.css?v=59" />
     <link rel="stylesheet" href="css/desktop.css?v=59" />
     <link rel="stylesheet" href="css/animations.css?v=59" />
-    <link rel="stylesheet" href="css/pending.css?v=59" />
+    <link rel="stylesheet" href="css/pending.css?v=60" />
     <script
       defer
       src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"
@@ -208,17 +208,68 @@
       <div class="matchModalContent">
         <div class="matchModalHeader">
           <h3>Select Correct Movie</h3>
-          <button class="clearBtn visible" id="closeMatchBtn" aria-label="Close">&times;</button>
+          <button type="button" class="clearBtn visible" id="closeMatchBtn" aria-label="Close">&times;</button>
         </div>
         <div class="matchModalBody">
-          <input
-            type="text"
-            id="matchSearchInput"
-            class="matchSearchInput"
-            placeholder="Search movie title..."
-            aria-label="Search movie"
-          />
+          <div class="matchRawHint" id="matchRawHint" style="display: none;"></div>
+          <div class="matchSearchWrap">
+            <input
+              type="text"
+              id="matchSearchInput"
+              class="matchSearchInput"
+              placeholder="Search movie title, year, or IMDb ID..."
+              aria-label="Search movie"
+            />
+            <button type="button" class="matchClearInputBtn" id="clearMatchSearchBtn" aria-label="Clear search">&times;</button>
+          </div>
           <div class="matchResultsList" id="matchResultsList"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- EDIT PENDING ENTRY MODAL -->
+    <div class="matchModal" id="editPendingModal" role="dialog" aria-modal="true" aria-label="Edit Pending Movie">
+      <div class="matchModalContent">
+        <div class="matchModalHeader">
+          <h3>Edit Pending Movie</h3>
+          <button type="button" class="clearBtn visible" id="closeEditPendingBtn" aria-label="Close">&times;</button>
+        </div>
+        <div class="matchModalBody">
+          <div class="editFieldGroup">
+            <label for="editPendingTitle">Movie Title</label>
+            <input type="text" id="editPendingTitle" class="matchSearchInput" placeholder="Movie title..." />
+          </div>
+          <div class="editFieldRow">
+            <div class="editFieldGroup" style="flex: 1;">
+              <label for="editPendingRating">Rating</label>
+              <select id="editPendingRating" class="matchSearchInput">
+                <option value="">No Rating</option>
+                <option value="0.5">★ 0.5</option>
+                <option value="1">★ 1.0</option>
+                <option value="1.5">★ 1.5</option>
+                <option value="2">★ 2.0</option>
+                <option value="2.5">★ 2.5</option>
+                <option value="3">★ 3.0</option>
+                <option value="3.5">★ 3.5</option>
+                <option value="4">★ 4.0</option>
+                <option value="4.5">★ 4.5</option>
+                <option value="5">★ 5.0</option>
+              </select>
+            </div>
+            <div class="editFieldGroup" style="flex: 1;">
+              <label for="editPendingDate">Watch Date</label>
+              <input type="date" id="editPendingDate" class="matchSearchInput" />
+            </div>
+          </div>
+          <label class="sheetToggle" style="margin: 4px 0 8px;">
+            <input type="checkbox" id="editPendingRewatch" />
+            <div class="toggle-track"></div>
+            Rewatch
+          </label>
+          <div class="editPendingActions">
+            <button type="button" class="changeMatchBtn" id="editSaveRematchBtn">Save &amp; Find Match</button>
+            <button type="button" class="logMovieBtn" id="editSaveBtn" style="flex: 1; justify-content: center;">Save Changes</button>
+          </div>
         </div>
       </div>
     </div>
@@ -229,12 +280,12 @@
     <script defer src="js/utils.js?v=59"></script>
     <script defer src="js/movieFactory.js?v=59"></script>
     <script defer src="js/movies.js?v=59"></script>
-    <script defer src="js/search.js?v=59"></script>
+    <script defer src="js/search.js?v=60"></script>
     <script defer src="js/supabase.js?v=59"></script>
     <script defer src="js/storage.js?v=59"></script>
     <script defer src="js/auth.js?v=59"></script>
     <script defer src="js/ui.js?v=59"></script>
-    <script defer src="js/pending.js?v=59"></script>
-    <script defer src="js/pendingPage.js?v=59"></script>
+    <script defer src="js/pending.js?v=60"></script>
+    <script defer src="js/pendingPage.js?v=60"></script>
   </body>
 </html>

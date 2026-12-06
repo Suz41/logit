@@ -23,6 +23,19 @@ function test(name, fn) {
   }
 }
 
+async function testAsync(name, fn) {
+  totalTests++;
+  try {
+    await fn();
+    passedTests++;
+    console.log(`  ✓ ${name}`);
+  } catch (err) {
+    failedTests++;
+    console.error(`  ✗ ${name}`);
+    console.error(`    ${err.message}`);
+  }
+}
+
 async function runAllTests() {
   console.log('====================================================');
   console.log('Running Log!t Automated Test Suite');
@@ -111,6 +124,23 @@ async function runAllTests() {
     assert.strictEqual(batch[2].title.toLowerCase(), 'dune');
   });
 
+  test('Preserves sequel digits (Dune 2, Toy Story 4) and "Saw" titles without misparsing', () => {
+    const r1 = Parser.parseLine('Dune 2');
+    assert.strictEqual(r1.title, 'Dune 2');
+    assert.strictEqual(r1.rating, null);
+
+    const r2 = Parser.parseLine('Toy Story 4 4.5');
+    assert.strictEqual(r2.title, 'Toy Story 4');
+    assert.strictEqual(r2.rating, '4.5');
+
+    const r3 = Parser.parseLine('Saw');
+    assert.strictEqual(r3.title, 'Saw');
+
+    const r4 = Parser.parseLine('I Saw the Devil 5/5');
+    assert.strictEqual(r4.title, 'I Saw the Devil');
+    assert.strictEqual(r4.rating, '5');
+  });
+
   // ----------------------------------------------------
   // SUITE 2: Pending Queue Schema Serialization & Queue Isolation
   // ----------------------------------------------------
@@ -182,6 +212,172 @@ async function runAllTests() {
     assert.strictEqual(userBKey, 'logit_offline_pending_user_B');
     assert.notStrictEqual(userAKey, userBKey);
     assert.notStrictEqual(userAKey, anonKey);
+  });
+
+  test('parseSearchQuery handles IMDb IDs, parenthesized years, and trailing years', () => {
+    const q1 = Pending.parseSearchQuery('Interstellar (2014)');
+    assert.strictEqual(q1.cleanQuery, 'Interstellar');
+    assert.strictEqual(q1.year, '2014');
+
+    const q2 = Pending.parseSearchQuery('Interstellar 2014');
+    assert.strictEqual(q2.withoutTrailingYear, 'Interstellar');
+    assert.strictEqual(q2.trailingYear, '2014');
+
+    const q3 = Pending.parseSearchQuery('tt1375666');
+    assert.strictEqual(q3.imdbId, 'tt1375666');
+  });
+
+  test('scoreMatch prioritizes exact & word-linked popular movies over obscure partial hits', () => {
+    const obscureShort = {
+      id: 1,
+      title: 'Dune: The Documentary Short',
+      original_title: 'Dune: The Documentary Short',
+      release_date: '2019-01-01',
+      vote_count: 2,
+      popularity: 1.2,
+      poster_path: '/short.jpg'
+    };
+    const dunePartTwo = {
+      id: 693134,
+      title: 'Dune: Part Two',
+      original_title: 'Dune: Part Two',
+      release_date: '2024-02-27',
+      vote_count: 5200,
+      popularity: 120.5,
+      poster_path: '/dune2.jpg'
+    };
+    const unrelatedAlias = {
+      id: 99,
+      title: 'Completely Different Film',
+      original_title: 'Completely Different Film',
+      release_date: '2022-05-01',
+      vote_count: 100,
+      popularity: 10,
+      poster_path: '/other.jpg'
+    };
+
+    const sShort = Pending.scoreMatch(obscureShort, 'Dune 2');
+    const sDune2 = Pending.scoreMatch(dunePartTwo, 'Dune 2');
+    const sUnrelated = Pending.scoreMatch(unrelatedAlias, 'Dune 2');
+
+    assert.ok(sDune2 > sShort, 'Expected Dune: Part Two to outscore documentary short for "Dune 2"');
+    assert.ok(sDune2 > sUnrelated, 'Expected word-linked Dune: Part Two to outscore unrelated title');
+  });
+
+  await testAsync('searchMovies falls back cleanly when year is in query and rejects unlinked best match', async () => {
+    const prevSearch = global.Logit.Search;
+    const prevNav = global.navigator;
+    global.Logit.Search = {
+      async tmdb(url) {
+        if (url.includes('query=Interstellar%202014')) {
+          return { results: [] };
+        }
+        if (url.includes('query=Interstellar') && url.includes('year=2014')) {
+          return {
+            results: [
+              { id: 157336, title: 'Interstellar', release_date: '2014-11-05', vote_count: 35000, popularity: 95, poster_path: '/gEU2QniE6E77NI6lCU6MxlNBvIx.jpg' }
+            ]
+          };
+        }
+        if (url.includes('query=zzzxxyy')) {
+          return {
+            results: [
+              { id: 999, title: 'Random Unrelated Movie', release_date: '2020-01-01', vote_count: 1, popularity: 1, poster_path: '/x.jpg' }
+            ]
+          };
+        }
+        return { results: [] };
+      }
+    };
+
+    try {
+      const searchRes = await Pending.searchMovies('Interstellar 2014', null, 'test_key');
+      assert.strictEqual(searchRes.error, null);
+      assert.strictEqual(searchRes.results.length, 1);
+      assert.strictEqual(searchRes.results[0].id, 157336);
+
+      const bestUnrelated = await Pending.searchBestMatch('zzzxxyy', null, 'test_key');
+      assert.strictEqual(bestUnrelated, null);
+    } finally {
+      global.Logit.Search = prevSearch;
+      global.navigator = prevNav;
+    }
+  });
+
+  await testAsync('updatePending updates offline items even while online and preserves metadata', async () => {
+    const store = {};
+    const prevLS = global.localStorage;
+    const prevNav = global.navigator;
+    const prevAuth = global.Logit.Auth;
+    const prevSupabase = global.Logit.Supabase;
+
+    global.localStorage = {
+      getItem: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
+      setItem: (k, v) => { store[k] = String(v); },
+      removeItem: (k) => { delete store[k]; }
+    };
+    global.navigator = { onLine: true };
+    global.Logit.Auth = { getUserId: () => 'user_test' };
+    global.Logit.Supabase = {
+      getClient: () => ({
+        from: () => ({
+          select: () => ({
+            eq: () => ({
+              order: () => ({
+                in: async () => ({ data: [], error: null })
+              })
+            })
+          }),
+          update: () => ({
+            eq: () => ({
+              eq: () => ({
+                select: async () => ({ data: [], error: null })
+              })
+            })
+          }),
+          upsert: () => ({
+            select: async () => ({ data: [], error: { message: 'not synced yet' } })
+          })
+        })
+      })
+    };
+
+    try {
+      const item = Pending.deserializeFromCloud({
+        id: 'local_1',
+        user_id: 'user_test',
+        raw_input: 'Dune 2 4.5 rewatch',
+        movie_title: 'Wrong Match',
+        tmdb_id: '111',
+        rating: '4.5',
+        watch_date: '2026-12-01',
+        status: 'matched',
+        metadata: { year: '2021', is_rewatch: true, poster_path: '/old.jpg' }
+      });
+      Pending.setOfflinePending([item], 'user_test');
+
+      const updated = await Pending.updatePending('local_1', {
+        movie_title: 'Dune: Part Two',
+        tmdb_id: '693134',
+        status: 'matched',
+        metadata: { title: 'Dune: Part Two', release_date: '2024-02-27', poster_path: '/new.jpg' }
+      });
+
+      assert.strictEqual(updated.tmdb_id, '693134');
+      assert.strictEqual(updated.movie_title, 'Dune: Part Two');
+      assert.strictEqual(updated.is_rewatch, true);
+
+      const savedList = Pending.getOfflinePending('user_test');
+      assert.strictEqual(savedList.length, 1);
+      assert.strictEqual(savedList[0].tmdb_id, '693134');
+      assert.strictEqual(savedList[0].metadata.title, 'Dune: Part Two');
+      assert.strictEqual(savedList[0].is_rewatch, true);
+    } finally {
+      global.localStorage = prevLS;
+      global.navigator = prevNav;
+      global.Logit.Auth = prevAuth;
+      global.Logit.Supabase = prevSupabase;
+    }
   });
 
   // ----------------------------------------------------

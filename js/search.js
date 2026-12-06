@@ -7,12 +7,17 @@ Logit.Search = {
   _lastRequest: 0,
   _MIN_INTERVAL: 300,
 
-  /** @param {string} url @param {number} retries @returns {Promise<Object|null>} */
-  async tmdb(url, retries = 2) {
+  /** @param {string} url @param {number} [retries] @param {Object} [options] @returns {Promise<Object|null>} */
+  async tmdb(url, retries = 2, options = {}) {
     if (this.cache[url]) return this.cache[url];
 
     return new Promise((resolve) => {
-      this._queue.push({ url, retries, resolve });
+      const task = { url, retries, resolve };
+      if (options && options.priority) {
+        this._queue.unshift(task);
+      } else {
+        this._queue.push(task);
+      }
       this._processQueue();
     });
   },
