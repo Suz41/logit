@@ -15,6 +15,8 @@ All database scripts in the `supabase/` directory are written to be **100% idemp
 | **Step 1** | [`supabase/schema.sql`](file:///C:/Users/User/logit/supabase/schema.sql) | Complete schema, tables, constraints, indexes, RLS, & RPCs | **Fresh Installs** |
 | **Step 1 (Alternative)** | [`supabase/migrations.sql`](file:///C:/Users/User/logit/supabase/migrations.sql) | Idempotent table constraints, missing columns, & indexes | **Existing Upgrades** |
 | **Step 2** | [`supabase/rls-setup.sql`](file:///C:/Users/User/logit/supabase/rls-setup.sql) | Row Level Security policies & secure authentication RPCs | **All Upgrades** |
+| **Step 3** | `supabase/username-uniqueness-migration.sql` | Safe pre-flight duplicate check + `lower(trim(username))` unique index | **Existing Upgrades** |
+| **Step 4** | `supabase/drive-tokens-migration.sql` | Server-only `user_drive_tokens` table for encrypted OAuth refresh tokens | **Google Drive Persistence** |
 
 ---
 

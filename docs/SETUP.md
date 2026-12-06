@@ -33,11 +33,28 @@
 
 ## Google Drive Backup (Optional)
 
-1. Go to Google Cloud Console
-2. Enable Google Drive API
-3. Create OAuth 2.0 credentials
-4. Add `https://suz41.github.io` as authorized origin
-5. The Client ID is pre-configured in the app
+1. Go to [Google Cloud Console](https://console.cloud.google.com/) -> **APIs & Services** -> **Library** and enable **Google Drive API**.
+2. Go to **OAuth consent screen** and configure the `https://www.googleapis.com/auth/drive.file`, `userinfo.email`, and `userinfo.profile` scopes.
+3. Go to **Credentials** -> **OAuth 2.0 Client IDs** (Web application):
+   - Add `https://suz41.github.io` (and `http://127.0.0.1:3000` / `http://localhost:3000` for local dev) under **Authorized JavaScript origins**.
+   - Add `postmessage` (or your GIS popup origin) under **Authorized redirect URIs** for the OAuth Authorization Code popup flow.
+   - Copy your **Client ID** and **Client Secret**.
+4. For persistent automatic reconnection & server-side token refresh:
+   - Run `supabase/drive-tokens-migration.sql` in the Supabase SQL Editor.
+   - Set Supabase Edge Function secrets:
+     ```bash
+     supabase secrets set \
+       GOOGLE_CLIENT_ID="526761149863-6hd6eg1mqjnj41ajtesr2k8g7ch70ail.apps.googleusercontent.com" \
+       GOOGLE_CLIENT_SECRET="<your-google-oauth-client-secret>" \
+       DRIVE_TOKEN_ENCRYPTION_KEY="<32+-char-random-encryption-secret>"
+     ```
+   - Deploy the Edge Functions:
+     ```bash
+     supabase functions deploy google-drive-auth
+     supabase functions deploy google-drive-token
+     supabase functions deploy google-drive-disconnect
+     ```
+   - Without Edge Functions deployed, Drive falls back to temporary browser-only OAuth tokens (~1 hour lifetime) and prompts for reconnection when expired.
 
 ## Note for Indian Users
 
