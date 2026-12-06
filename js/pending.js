@@ -221,6 +221,77 @@ Logit.Pending = {
   },
 
   /**
+   * Storage key for pending->library completion reconciliation map (account-isolated).
+   * @param {string|null} [userId]
+   * @returns {string}
+   */
+  _getReconcileKey(userId) {
+    const uid = userId !== undefined ? userId : this._getUserId();
+    return uid ? 'logit_pending_reconcile_' + uid : 'logit_pending_reconcile_anon';
+  },
+
+  _getReconcileMap(userId) {
+    try {
+      if (typeof localStorage === 'undefined') return {};
+      const raw = localStorage.getItem(this._getReconcileKey(userId));
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch (_) {
+      return {};
+    }
+  },
+
+  _setReconcileMap(map, userId) {
+    try {
+      if (typeof localStorage === 'undefined') return;
+      const key = this._getReconcileKey(userId);
+      if (!map || Object.keys(map).length === 0) {
+        localStorage.removeItem(key);
+      } else {
+        localStorage.setItem(key, JSON.stringify(map));
+      }
+    } catch (_) {}
+  },
+
+  /**
+   * Reconcile any pending items whose library movie was saved but whose cloud status update previously failed.
+   * @param {string|null} [userId]
+   * @returns {Promise<{ reconciled: number, remaining: number }>}
+   */
+  async reconcilePendingCompletions(userId) {
+    const uid = userId !== undefined ? userId : this._getUserId();
+    const map = this._getReconcileMap(uid);
+    const ids = Object.keys(map);
+    if (ids.length === 0) return { reconciled: 0, remaining: 0 };
+
+    const client = Logit.Supabase ? Logit.Supabase.getClient() : null;
+    if (!client || !uid || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+      return { reconciled: 0, remaining: ids.length };
+    }
+
+    let reconciled = 0;
+    for (const pendingId of ids) {
+      const entry = map[pendingId];
+      if (!entry || !entry.pendingUpdates) {
+        delete map[pendingId];
+        continue;
+      }
+      try {
+        await this.updatePending(pendingId, entry.pendingUpdates);
+        delete map[pendingId];
+        reconciled++;
+      } catch (e) {
+        console.warn('Reconciliation retry failed for pending item', pendingId, e.message);
+      }
+    }
+
+    this._setReconcileMap(map, uid);
+    if (reconciled > 0) this.updateBadges();
+    return { reconciled, remaining: Object.keys(map).length };
+  },
+
+  /**
    * Load pending movies for the current user.
    * @param {string} [status='pending'] - 'pending', 'matched', 'completed', or 'all'
    * @returns {Promise<{ pending: Array, error: string|null, isOffline: boolean }>}
@@ -228,18 +299,27 @@ Logit.Pending = {
   async loadPending(status = 'pending') {
     const client = Logit.Supabase ? Logit.Supabase.getClient() : null;
     const userId = this._getUserId();
+    const reconcileMap = this._getReconcileMap(userId);
+
+    const filterItems = (list) => {
+      return list.filter((item) => {
+        // Hide items already saved to library and awaiting completion status reconciliation from active 'pending' view
+        if (status === 'pending' && reconcileMap[item.id]) return false;
+        if (status === 'all') return true;
+        if (status === 'pending') return item.status === 'pending' || item.status === 'matched';
+        return item.status === status;
+      });
+    };
 
     if (!client || !userId) {
       const offline = this.getOfflinePending(userId);
-      const filtered = status === 'all'
-        ? offline
-        : offline.filter((item) => (status === 'pending' ? item.status === 'pending' || item.status === 'matched' : item.status === status));
-      return { pending: filtered, error: null, isOffline: true };
+      return { pending: filterItems(offline), error: null, isOffline: true };
     }
 
     try {
-      // Sync offline queue before loading
+      // Sync offline queue and reconcile any pending completions before loading
       await this.syncOfflineQueue(userId);
+      await this.reconcilePendingCompletions(userId);
 
       let query = client
         .from('pending_movies')
@@ -266,18 +346,11 @@ Logit.Pending = {
       const remainingOffline = offline.filter((x) => !cloudIds.has(x.id));
 
       const merged = remainingOffline.concat(deserializedCloud);
-      const filtered = status === 'all'
-        ? merged
-        : merged.filter((item) => (status === 'pending' ? item.status === 'pending' || item.status === 'matched' : item.status === status));
-
-      return { pending: filtered, error: null, isOffline: false };
+      return { pending: filterItems(merged), error: null, isOffline: false };
     } catch (e) {
       console.warn('Failed to load pending from cloud, falling back to local queue:', e);
       const offline = this.getOfflinePending(userId);
-      const filtered = status === 'all'
-        ? offline
-        : offline.filter((item) => (status === 'pending' ? item.status === 'pending' || item.status === 'matched' : item.status === status));
-      return { pending: filtered, error: e.message, isOffline: true };
+      return { pending: filterItems(offline), error: e.message, isOffline: true };
     }
   },
 
@@ -523,52 +596,87 @@ Logit.Pending = {
     this.updateBadges();
   },
 
+  _inFlightCompletions: new Set(),
+
   /**
-   * Complete a pending movie into the library.
-   * Saves to `movies` and marks pending status as 'completed'.
+   * Complete a pending movie into the library idempotently.
+   * Preserves null ratings (never defaults unrated to 5), prevents duplicate movies on retry,
+   * and records safe reconciliation state if pending status update fails after library save.
    * @param {string} pendingId
    * @param {Object} tmdbDetail - Full movie detail from TMDB
-   * @param {string} rating
+   * @param {string|null} rating
    * @param {boolean} isRewatch
    * @param {string} watchDate
    * @param {Array} currentMoviesList
    * @returns {Promise<Object>}
    */
   async completePending(pendingId, tmdbDetail, rating, isRewatch, watchDate, currentMoviesList = []) {
-    const tmdbIdStr = tmdbDetail && tmdbDetail.id ? String(tmdbDetail.id) : '';
-    const detailTitle = tmdbDetail && tmdbDetail.title ? tmdbDetail.title : '';
-    const matchingEntries = currentMoviesList.filter((m) => {
-      if (tmdbIdStr && m.tmdb_id) {
-        return String(m.tmdb_id) === tmdbIdStr;
-      }
-      return m.t === detailTitle;
-    });
-
-    let watch;
-    if (isRewatch || matchingEntries.length > 0) {
-      watch = 'Rewatch \u00B7 ' + (matchingEntries.length + 1) + 'x';
-    } else {
-      watch = '1st Watch';
+    if (this._inFlightCompletions.has(pendingId)) {
+      throw new Error('Completion already in progress for this pending item');
     }
+    this._inFlightCompletions.add(pendingId);
 
-    const movie = Logit.MovieFactory.fromTMDB(
-      tmdbDetail,
-      rating || '5',
-      watch,
-      watchDate || new Date().toISOString().slice(0, 10)
-    );
-
-    // Save to user library
-    await Logit.Storage.saveMovie(movie, 'create');
-
-    // Update pending record status to completed
+    const userId = this._getUserId();
     try {
-      await this.updatePending(pendingId, {
+      // Idempotency check: if movie was already saved in a prior interrupted completion, retry only the status update
+      const reconcileMap = this._getReconcileMap(userId);
+      if (reconcileMap[pendingId] && reconcileMap[pendingId].movie) {
+        const existingRec = reconcileMap[pendingId];
+        try {
+          await this.updatePending(pendingId, existingRec.pendingUpdates);
+          delete reconcileMap[pendingId];
+          this._setReconcileMap(reconcileMap, userId);
+          this.updateBadges();
+          return existingRec.movie;
+        } catch (recErr) {
+          const err = new Error('Movie already saved to library; pending status reconciliation retry failed: ' + recErr.message);
+          err.movieSaved = true;
+          err.movie = existingRec.movie;
+          err.reconcileQueued = true;
+          throw err;
+        }
+      }
+
+      const tmdbIdStr = tmdbDetail && tmdbDetail.id ? String(tmdbDetail.id) : '';
+      const detailTitle = tmdbDetail && tmdbDetail.title ? tmdbDetail.title : '';
+      const matchingEntries = currentMoviesList.filter((m) => {
+        if (tmdbIdStr && m.tmdb_id) {
+          return String(m.tmdb_id) === tmdbIdStr;
+        }
+        return m.t === detailTitle;
+      });
+
+      let watch;
+      if (isRewatch || matchingEntries.length > 0) {
+        watch = 'Rewatch \u00B7 ' + (matchingEntries.length + 1) + 'x';
+      } else {
+        watch = '1st Watch';
+      }
+
+      const normalizedRating =
+        Logit.MovieFactory && typeof Logit.MovieFactory.normalizeRating === 'function'
+          ? Logit.MovieFactory.normalizeRating(rating)
+          : rating !== undefined && rating !== null && rating !== '' && Number(rating) >= 0.5
+            ? String(rating)
+            : null;
+      const resolvedWatchDate = watchDate || new Date().toISOString().slice(0, 10);
+
+      const movie = Logit.MovieFactory.fromTMDB(
+        tmdbDetail,
+        normalizedRating,
+        watch,
+        resolvedWatchDate
+      );
+
+      // Save to user library
+      await Logit.Storage.saveMovie(movie, 'create');
+
+      const pendingUpdates = {
         status: 'completed',
         tmdb_id: String(tmdbDetail.id),
         movie_title: tmdbDetail.title,
-        rating: rating || '5',
-        watch_date: watchDate || new Date().toISOString().slice(0, 10),
+        rating: normalizedRating,
+        watch_date: resolvedWatchDate,
         is_rewatch: Boolean(isRewatch),
         year: (tmdbDetail.release_date || '').slice(0, 4) || null,
         metadata: {
@@ -578,13 +686,34 @@ Logit.Pending = {
           year: (tmdbDetail.release_date || '').slice(0, 4) || null,
           is_rewatch: Boolean(isRewatch)
         }
-      });
-    } catch (e) {
-      console.warn('Failed to update pending status to completed:', e);
-    }
+      };
 
-    this.updateBadges();
-    return movie;
+      // Record reconciliation entry before updating pending status so retries never duplicate the movie
+      reconcileMap[pendingId] = {
+        movie,
+        pendingUpdates,
+        savedAt: new Date().toISOString()
+      };
+      this._setReconcileMap(reconcileMap, userId);
+
+      // Update pending record status to completed — never silently swallow failures
+      try {
+        await this.updatePending(pendingId, pendingUpdates);
+        delete reconcileMap[pendingId];
+        this._setReconcileMap(reconcileMap, userId);
+      } catch (statusErr) {
+        const err = new Error('Movie saved to library, but failed to mark pending item completed: ' + statusErr.message);
+        err.movieSaved = true;
+        err.movie = movie;
+        err.reconcileQueued = true;
+        throw err;
+      }
+
+      this.updateBadges();
+      return movie;
+    } finally {
+      this._inFlightCompletions.delete(pendingId);
+    }
   },
 
   /**
