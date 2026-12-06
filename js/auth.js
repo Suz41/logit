@@ -264,34 +264,130 @@ Logit.Auth = {
       return;
     }
 
-    var email = input.trim();
-    // If input doesn't look like an email, look up by normalized username using secure RPC
-    if (!email.includes('@')) {
-      var cleanLookup = this.normalizeUsername(email);
-      var client = Logit.Supabase.getClient();
-      if (client) {
-        try {
-          var { data: rpcEmail, error: rpcErr } = await client.rpc('get_email_for_username', {
-            lookup_username: cleanLookup
-          });
-
-          if (!rpcErr && rpcEmail) {
-            email = rpcEmail;
-          } else {
-            this.setMessage('Username not found');
-            return;
-          }
-        } catch (e) {
-          console.warn('Username lookup error:', e);
-          this.setMessage('Username not found');
-          return;
-        }
-      }
-    } else if (!this.isGmail(email)) {
+    var trimmed = input.trim();
+    if (!trimmed.includes('@')) {
+      return await this.signInWithUsername(trimmed, password.trim());
+    }
+    if (!this.isGmail(trimmed)) {
       this.setMessage('Only @gmail.com addresses are accepted');
       return;
     }
-    await this.signInWithEmail(email, password.trim());
+    await this.signInWithEmail(trimmed, password.trim());
+  },
+
+  /**
+   * Sign in with username via server-side Supabase Edge Function (`username-signin`).
+   * Credentials are verified server-side so account email addresses are never exposed
+   * to anonymous callers or returned during failed login lookups.
+   * @param {string} username
+   * @param {string} password
+   * @returns {Promise<{ success: boolean, error: string|null }>}
+   */
+  async signInWithUsername(username, password) {
+    var check = this.validateUsername(username);
+    if (!check.valid || !password) {
+      this.setMessage('Invalid login credentials');
+      return { success: false, error: 'Invalid login credentials' };
+    }
+
+    var client = Logit.Supabase ? Logit.Supabase.getClient() : null;
+    if (!client) {
+      this.setMessage('Cloud not configured');
+      return { success: false, error: 'Cloud not configured' };
+    }
+
+    var supabaseUrl = '';
+    var anonKey = '';
+    try {
+      supabaseUrl =
+        (typeof localStorage !== 'undefined' && localStorage.getItem('supabase_url')) ||
+        (Logit.Supabase && Logit.Supabase._defaults && Logit.Supabase._defaults.url) ||
+        '';
+      anonKey =
+        (typeof localStorage !== 'undefined' && localStorage.getItem('supabase_anon_key')) ||
+        (Logit.Supabase && Logit.Supabase._defaults && Logit.Supabase._defaults.key) ||
+        '';
+    } catch (_) {}
+
+    if (!supabaseUrl || !anonKey) {
+      this.setMessage('Username sign-in is unavailable. Please sign in with your email address.');
+      return { success: false, error: 'Supabase configuration missing' };
+    }
+
+    try {
+      var res = await fetch(supabaseUrl.replace(/\/+$/, '') + '/functions/v1/username-signin', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: anonKey,
+          Authorization: 'Bearer ' + anonKey
+        },
+        body: JSON.stringify({
+          username: check.normalized,
+          password: password
+        })
+      });
+
+      var payload = null;
+      try {
+        payload = await res.json();
+      } catch (_) {
+        payload = null;
+      }
+
+      if (res.status === 404 || res.status === 501) {
+        var unavailMsg = 'Username sign-in service is not deployed. Please sign in with your email address.';
+        this.setMessage(unavailMsg);
+        return { success: false, error: unavailMsg };
+      }
+
+      if (!res.ok || !payload || !payload.session || !payload.session.access_token) {
+        var authErrMsg = (payload && payload.error) || 'Invalid login credentials';
+        this.setMessage(authErrMsg);
+        return { success: false, error: authErrMsg };
+      }
+
+      var sessionUser = payload.user || null;
+      if (client.auth && typeof client.auth.setSession === 'function') {
+        var { data: sessionData, error: setErr } = await client.auth.setSession({
+          access_token: payload.session.access_token,
+          refresh_token: payload.session.refresh_token
+        });
+        if (setErr) {
+          this.setMessage(setErr.message || 'Sign-in failed');
+          return { success: false, error: setErr.message || 'Sign-in failed' };
+        }
+        if (sessionData && sessionData.user) {
+          sessionUser = sessionData.user;
+        }
+      }
+
+      if (!sessionUser || !sessionUser.id) {
+        this.setMessage('Sign-in failed');
+        return { success: false, error: 'Missing user session' };
+      }
+
+      this._currentUser = sessionUser;
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem('logit_user_id', sessionUser.id);
+          localStorage.setItem(this._SESSION_TIMEOUT_KEY, String(Date.now()));
+        }
+      } catch (_) {}
+
+      var initRes = await this.initializeCloudUser();
+      if (initRes && !initRes.success && initRes.error) {
+        this.setMessage(initRes.error);
+        return { success: false, error: initRes.error };
+      }
+
+      this.redirectToLibrary();
+      return { success: true, error: null };
+    } catch (e) {
+      var fallbackMsg = 'Username sign-in unavailable. Please sign in with your email address.';
+      this.setMessage(fallbackMsg);
+      return { success: false, error: (e && e.message) || fallbackMsg };
+    }
   },
 
   async handleCreateAccount() {
@@ -518,6 +614,7 @@ Logit.Auth = {
   },
 
   redirectToLibrary() {
+    if (typeof window === 'undefined') return;
     setTimeout(function () {
       if (window.Logit && window.Logit.Utils && typeof window.Logit.Utils.navTo === 'function') {
         Logit.Utils.navTo('index.html');
