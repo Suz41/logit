@@ -564,26 +564,69 @@ Logit.ProfilePage = {
 
     if ($('editUsernameBtn'))
       $('editUsernameBtn').addEventListener('click', async function () {
-        var current = ($('profileName') || {}).textContent;
-        var newName = prompt('Enter new username:', current);
-        if (!newName || newName === current) return;
+        var currentRaw = ($('profileName') || {}).textContent || '';
+        var currentNorm = Logit.Auth && Logit.Auth.normalizeUsername
+          ? Logit.Auth.normalizeUsername(currentRaw)
+          : currentRaw.trim().toLowerCase();
+        var inputName = prompt('Enter new username:', currentNorm);
+        if (inputName === null) return;
+
+        var check = Logit.Auth && Logit.Auth.validateUsername
+          ? Logit.Auth.validateUsername(inputName)
+          : { valid: inputName.trim().length >= 2 && inputName.trim().length <= 60, normalized: inputName.trim().toLowerCase(), error: 'Invalid username' };
+
+        if (!check.valid) {
+          alert(check.error);
+          return;
+        }
+
+        var newName = check.normalized;
+        if (newName === currentNorm) return;
+
         var client = Logit.Supabase.getClient();
         if (client && self._user) {
-          var { error } = await client.auth.updateUser({
-            data: { username: newName }
-          });
-          if (error) {
-            alert(error.message);
-            return;
-          }
-          await client
+          // 1. Pre-check availability via SECURITY DEFINER RPC
+          try {
+            var { data: isAvailable, error: rpcErr } = await client.rpc('check_username_available', {
+              check_username: newName
+            });
+            if (!rpcErr && isAvailable === false) {
+              alert('Username "' + newName + '" is already taken.');
+              return;
+            }
+          } catch (_) {}
+
+          // 2. Commit to users table FIRST so DB unique index is authoritative on concurrent claims
+          var { error: dbErr } = await client
             .from('users')
             .upsert(
               { id: self._user.id, email: self._user.email, username: newName },
               { onConflict: 'id' }
             );
+          if (dbErr) {
+            if (Logit.Auth && Logit.Auth.isUniqueUsernameViolation && Logit.Auth.isUniqueUsernameViolation(dbErr)) {
+              alert('Username "' + newName + '" is already taken.');
+            } else {
+              alert('Failed to update username: ' + dbErr.message);
+            }
+            return;
+          }
+
+          // 3. Sync auth user_metadata after DB claim succeeds
+          var { error: authErr } = await client.auth.updateUser({
+            data: { username: newName }
+          });
+          if (authErr) {
+            alert('Username saved, but profile metadata sync failed: ' + authErr.message);
+          } else if (self._user.user_metadata) {
+            self._user.user_metadata.username = newName;
+          }
         }
         if ($('profileName')) $('profileName').textContent = newName;
+        var avatarEl = $('profileAvatar');
+        if (avatarEl && !avatarEl.querySelector('img')) {
+          avatarEl.textContent = newName[0].toUpperCase();
+        }
       });
 
     // Google Drive Backup/Restore & Status Management

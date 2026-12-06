@@ -1,4 +1,14 @@
-window.Logit = window.Logit || {};
+if (typeof window !== 'undefined') {
+  window.Logit = window.Logit || {};
+} else if (typeof global !== 'undefined') {
+  global.Logit = global.Logit || {};
+}
+var Logit =
+  typeof window !== 'undefined'
+    ? window.Logit
+    : typeof global !== 'undefined'
+      ? global.Logit
+      : {};
 
 Logit.Auth = {
   _currentUser: null,
@@ -202,6 +212,49 @@ Logit.Auth = {
     return /^[a-zA-Z0-9._%+-]+@gmail\.com$/i.test((email || '').trim());
   },
 
+  /**
+   * Normalize usernames consistently (trim + lowercase) before checking or saving.
+   * @param {string} username
+   * @returns {string}
+   */
+  normalizeUsername(username) {
+    return String(username || '').trim().toLowerCase();
+  },
+
+  /**
+   * Validate a normalized username.
+   * @param {string} username
+   * @returns {{ valid: boolean, normalized: string, error: string|null }}
+   */
+  validateUsername(username) {
+    const normalized = this.normalizeUsername(username);
+    if (!normalized || normalized.length < 2) {
+      return { valid: false, normalized, error: 'Username must be at least 2 characters' };
+    }
+    if (normalized.length > 60) {
+      return { valid: false, normalized, error: 'Username must be 60 characters or fewer' };
+    }
+    if (normalized.includes('@')) {
+      return { valid: false, normalized, error: 'Username cannot contain @' };
+    }
+    return { valid: true, normalized, error: null };
+  },
+
+  /**
+   * Detect PostgreSQL unique constraint violation for username collisions (23505).
+   * @param {Object|null} err
+   * @returns {boolean}
+   */
+  isUniqueUsernameViolation(err) {
+    if (!err) return false;
+    const code = String(err.code || '');
+    const msg = String(err.message || '') + ' ' + String(err.details || '');
+    return (
+      code === '23505' ||
+      /idx_users_username|users_username|duplicate key|unique constraint/i.test(msg)
+    );
+  },
+
   async handleSignIn() {
     var input = (document.getElementById('authEmail') || {}).value;
     var password = (document.getElementById('authPassword') || {}).value;
@@ -211,30 +264,21 @@ Logit.Auth = {
     }
 
     var email = input.trim();
-    // If input doesn't look like an email, look up by username using secure RPC
+    // If input doesn't look like an email, look up by normalized username using secure RPC
     if (!email.includes('@')) {
+      var cleanLookup = this.normalizeUsername(email);
       var client = Logit.Supabase.getClient();
       if (client) {
         try {
           var { data: rpcEmail, error: rpcErr } = await client.rpc('get_email_for_username', {
-            lookup_username: email
+            lookup_username: cleanLookup
           });
 
           if (!rpcErr && rpcEmail) {
             email = rpcEmail;
           } else {
-            // Graceful fallback for legacy database deployments before migration
-            var { data: row } = await client
-              .from('users')
-              .select('email')
-              .eq('username', email)
-              .maybeSingle();
-            if (row && row.email) {
-              email = row.email;
-            } else {
-              this.setMessage('Username not found');
-              return;
-            }
+            this.setMessage('Username not found');
+            return;
           }
         } catch (e) {
           console.warn('Username lookup error:', e);
@@ -250,11 +294,16 @@ Logit.Auth = {
   },
 
   async handleCreateAccount() {
-    var username = (document.getElementById('authUsername') || {}).value;
+    var rawUsername = (document.getElementById('authUsername') || {}).value;
     var email = (document.getElementById('authEmail') || {}).value;
     var password = (document.getElementById('authPassword') || {}).value;
-    if (!username || !email || !password) {
+    if (!rawUsername || !email || !password) {
       this.setMessage('Fill all fields');
+      return;
+    }
+    var check = this.validateUsername(rawUsername);
+    if (!check.valid) {
+      this.setMessage(check.error);
       return;
     }
     email = email.trim();
@@ -266,7 +315,7 @@ Logit.Auth = {
       this.setMessage('Password must be 6+ characters');
       return;
     }
-    await this.signUpWithEmail(email, password.trim(), username.trim());
+    await this.signUpWithEmail(email, password.trim(), check.normalized);
   },
 
   async handleForgotPassword() {
@@ -317,7 +366,11 @@ Logit.Auth = {
       this._currentUser = data.user;
       localStorage.setItem('logit_user_id', data.user.id);
       localStorage.setItem(this._SESSION_TIMEOUT_KEY, String(Date.now()));
-      await this.initializeCloudUser();
+      var initRes = await this.initializeCloudUser();
+      if (initRes && !initRes.success && initRes.error) {
+        this.setMessage(initRes.error);
+        return;
+      }
       this.redirectToLibrary();
     } catch (e) {
       this.setMessage('Sign-in failed');
@@ -328,54 +381,74 @@ Logit.Auth = {
     var client = Logit.Supabase.getClient();
     if (!client) {
       this.setMessage('Cloud not configured');
-      return;
+      return { success: false, error: 'Cloud not configured' };
     }
 
+    var check = this.validateUsername(username);
+    if (!check.valid) {
+      this.setMessage(check.error);
+      return { success: false, error: check.error };
+    }
+    var cleanUsername = check.normalized;
+
     try {
-      // Secure check via RPC first to avoid reading other users' rows
+      // Secure availability check via SECURITY DEFINER RPC (never exposes user emails)
       var { data: isAvailable, error: rpcErr } = await client.rpc('check_username_available', {
-        check_username: username
+        check_username: cleanUsername
       });
-      if (!rpcErr && isAvailable === false) {
-        this.setMessage('Username already taken');
-        return;
-      }
       if (rpcErr) {
-        // Fallback for pre-migration databases
-        var { data: existing } = await client
-          .from('users')
-          .select('id')
-          .eq('username', username)
-          .limit(1);
-        if (existing && existing.length > 0) {
-          this.setMessage('Username already taken');
-          return;
-        }
+        this.setMessage('Could not verify username availability. Please try again.');
+        return { success: false, error: rpcErr.message };
+      }
+      if (isAvailable === false) {
+        this.setMessage('Username already taken');
+        return { success: false, error: 'Username already taken' };
       }
     } catch (e) {
-      /* table might not exist yet */
+      this.setMessage('Could not verify username availability. Please try again.');
+      return { success: false, error: e.message };
     }
 
     try {
+      var origin = typeof window !== 'undefined' && window.location ? window.location.origin : '';
       var { data, error } = await client.auth.signUp({
         email: email,
         password: password,
         options: {
-          emailRedirectTo: window.location.origin + '/index.html',
-          data: { username: username }
+          emailRedirectTo: origin + '/index.html',
+          data: { username: cleanUsername }
         }
       });
       if (error) {
-        if (error.message.includes('already')) {
-          this.setMessage('Email already registered');
-        } else {
-          this.setMessage(error.message);
-        }
-        return;
+        var msg = error.message && error.message.includes('already')
+          ? 'Email already registered'
+          : error.message;
+        this.setMessage(msg);
+        return { success: false, error: msg };
       }
+
+      // If session is immediately active, claim normalized username atomically in DB (DB unique index is authoritative)
+      if (data && data.user && data.session) {
+        this._currentUser = data.user;
+        var claimRes = await this.initializeCloudUser();
+        if (!claimRes.success) {
+          // Another concurrent signup claimed this username first
+          try {
+            await client.auth.updateUser({ data: { username: null } });
+            await client.auth.signOut();
+          } catch (_) {}
+          this._currentUser = null;
+          localStorage.removeItem('logit_user_id');
+          this.setMessage(claimRes.error || 'Username already taken');
+          return { success: false, error: claimRes.error || 'Username already taken' };
+        }
+      }
+
       this.setMessage('Check your email to confirm your account.');
+      return { success: true, error: null };
     } catch (e) {
       this.setMessage('Sign-up failed');
+      return { success: false, error: 'Sign-up failed' };
     }
   },
 
@@ -408,16 +481,17 @@ Logit.Auth = {
   },
 
   async initializeCloudUser() {
-    if (!this._currentUser) return;
+    if (!this._currentUser) return { success: false, error: 'Not signed in' };
     var client = Logit.Supabase.getClient();
-    if (!client) return;
+    if (!client) return { success: false, error: 'Cloud not configured' };
     try {
-      var username =
+      var rawUsername =
         (this._currentUser.user_metadata &&
           this._currentUser.user_metadata.username) ||
         (this._currentUser.email || '').split('@')[0] ||
-        'User';
-      await client.from('users').upsert(
+        'user';
+      var username = this.normalizeUsername(rawUsername);
+      var { error } = await client.from('users').upsert(
         {
           id: this._currentUser.id,
           email: this._currentUser.email,
@@ -426,9 +500,19 @@ Logit.Auth = {
         },
         { onConflict: 'id' }
       );
+      if (error) {
+        if (this.isUniqueUsernameViolation(error)) {
+          return {
+            success: false,
+            error: 'Username "' + username + '" is already taken by another account. Please choose another username in Profile.'
+          };
+        }
+        return { success: false, error: error.message };
+      }
       localStorage.setItem('logit_user_id', this._currentUser.id);
+      return { success: true, error: null };
     } catch (e) {
-      /* silent */
+      return { success: false, error: e.message || 'Failed to initialize user' };
     }
   },
 
@@ -442,6 +526,10 @@ Logit.Auth = {
     }, 300);
   }
 };
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = Logit.Auth;
+}
 
 // Initialize activity tracking when DOM is ready on authenticated pages
 if (typeof document !== 'undefined') {

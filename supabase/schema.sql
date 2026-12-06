@@ -18,7 +18,10 @@ CREATE TABLE IF NOT EXISTS users (
   deleted_at TIMESTAMPTZ DEFAULT NULL
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users (username);
+DROP INDEX IF EXISTS idx_users_username;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_ci_unique
+  ON users (lower(trim(username)))
+  WHERE username IS NOT NULL AND trim(username) <> '';
 
 -- ------------------------------------------------------------
 -- 2. Table: movies
@@ -180,7 +183,7 @@ BEGIN
 
   SELECT email INTO found_email
   FROM users
-  WHERE lower(username) = clean_username AND (deleted_at IS NULL)
+  WHERE lower(trim(username)) = clean_username AND (deleted_at IS NULL)
   LIMIT 1;
 
   RETURN found_email;
@@ -198,10 +201,10 @@ DECLARE
 BEGIN
   IF check_username IS NULL THEN RETURN false; END IF;
   clean_username := lower(trim(check_username));
-  IF length(clean_username) < 2 OR length(clean_username) > 60 THEN RETURN false; END IF;
+  IF length(clean_username) < 2 OR length(clean_username) > 60 OR position('@' IN clean_username) > 0 THEN RETURN false; END IF;
 
   RETURN NOT EXISTS (
-    SELECT 1 FROM users WHERE lower(username) = clean_username
+    SELECT 1 FROM users WHERE lower(trim(username)) = clean_username
   );
 END;
 $$;

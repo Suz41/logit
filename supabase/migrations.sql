@@ -21,8 +21,11 @@ CREATE INDEX IF NOT EXISTS idx_movies_id_user ON movies (id, user_id);
 -- Settings: one row per user (upsert target)
 CREATE UNIQUE INDEX IF NOT EXISTS idx_settings_user_id ON settings (user_id);
 
--- Users: username uniqueness check
-CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users (username);
+-- Users: case-insensitive trimmed username uniqueness check
+DROP INDEX IF EXISTS idx_users_username;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_ci_unique
+  ON users (lower(trim(username)))
+  WHERE username IS NOT NULL AND trim(username) <> '';
 
 -- ============================================================
 -- Item 22: Database Constraints (Valid Idempotent PostgreSQL)

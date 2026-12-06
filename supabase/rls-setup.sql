@@ -126,7 +126,7 @@ BEGIN
 
   SELECT email INTO found_email
   FROM users
-  WHERE lower(username) = clean_username
+  WHERE lower(trim(username)) = clean_username
     AND (deleted_at IS NULL)
   LIMIT 1;
 
@@ -149,13 +149,13 @@ BEGIN
   END IF;
 
   clean_username := lower(trim(check_username));
-  IF length(clean_username) < 2 OR length(clean_username) > 60 THEN
+  IF length(clean_username) < 2 OR length(clean_username) > 60 OR position('@' IN clean_username) > 0 THEN
     RETURN false;
   END IF;
 
   RETURN NOT EXISTS (
     SELECT 1 FROM users
-    WHERE lower(username) = clean_username
+    WHERE lower(trim(username)) = clean_username
   );
 END;
 $$;
