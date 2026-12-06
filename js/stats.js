@@ -60,11 +60,11 @@ Logit.StatsPage = {
 
     async function fetchPersonImage(name) {
       try {
-        const res = await fetch(
-          `https://api.tmdb.org/3/search/person?api_key=${API}&query=${encodeURIComponent(name)}`
-        );
-        const data = await res.json();
-        const path = data.results?.[0]?.profile_path;
+        const url = `https://api.tmdb.org/3/search/person?api_key=${API}&query=${encodeURIComponent(name)}`;
+        const data = Logit.Search && typeof Logit.Search.tmdb === 'function'
+          ? await Logit.Search.tmdb(url)
+          : await (await fetch(url)).json();
+        const path = data && data.results && data.results[0] && data.results[0].profile_path;
         return path
           ? Logit.Utils.img(path, 'w185')
           : 'https://placehold.co/80x80/111/666?text=%20';
@@ -75,11 +75,11 @@ Logit.StatsPage = {
 
     async function fetchCompanyImage(name) {
       try {
-        const res = await fetch(
-          `https://api.tmdb.org/3/search/company?api_key=${API}&query=${encodeURIComponent(name)}`
-        );
-        const data = await res.json();
-        const path = data.results?.[0]?.logo_path;
+        const url = `https://api.tmdb.org/3/search/company?api_key=${API}&query=${encodeURIComponent(name)}`;
+        const data = Logit.Search && typeof Logit.Search.tmdb === 'function'
+          ? await Logit.Search.tmdb(url)
+          : await (await fetch(url)).json();
+        const path = data && data.results && data.results[0] && data.results[0].logo_path;
         return path
           ? Logit.Utils.img(path, 'original')
           : 'https://placehold.co/80x80/111/666?text=%20';
@@ -509,12 +509,17 @@ Logit.StatsPage = {
                   }
 
                   const watch = entry.w || '1st Watch';
+                  const slimRating =
+                    entry.r !== undefined && entry.r !== null && entry.r !== '' && Number(entry.r) > 0
+                      ? entry.r
+                      : null;
                   const newMovie = Logit.MovieFactory.fromTMDB(
                     detail,
-                    entry.r || 3,
+                    slimRating,
                     watch,
                     entry.d || Logit.Import.normalizeDate(null)
                   );
+                  await Logit.Storage.saveMovie(newMovie, 'create');
                   movies.unshift(newMovie);
                   imported++;
                 } catch (e) {
@@ -546,13 +551,15 @@ Logit.StatsPage = {
                 return m.tmdb_id || '';
               })
             );
-            parsed.forEach(function (m) {
-              if (!m.t && !m.id) return;
-              if (existingIds.has(m.id)) return;
-              if (m.tmdb_id && existingTmdbFull.has(m.tmdb_id)) return;
+            for (let j = 0; j < parsed.length; j++) {
+              const m = parsed[j];
+              if (!m.t && !m.id) continue;
+              if (existingIds.has(m.id)) continue;
+              if (m.tmdb_id && existingTmdbFull.has(m.tmdb_id)) continue;
+              await Logit.Storage.saveMovie(m, 'create');
               movies.unshift(m);
               count++;
-            });
+            }
             $('importStatus').textContent = count + ' imported from JSON';
             setTimeout(function () {
               closeImportModal();
@@ -721,10 +728,13 @@ Logit.StatsPage = {
 
             const newMovie = Logit.MovieFactory.fromTMDB(
               detail,
-              entry.rating || 3,
+              entry.rating !== undefined && entry.rating !== null && entry.rating !== '' && Number(entry.rating) > 0
+                ? entry.rating
+                : null,
               watch,
               Logit.Import.normalizeDate(entry.date)
             );
+            await Logit.Storage.saveMovie(newMovie, 'create');
             movies.unshift(newMovie);
             existingIds.add(newMovie.id);
             existingTmdbIds.add(newTmdbId);

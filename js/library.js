@@ -620,12 +620,17 @@ Logit.LibraryPage = {
       Logit.RATINGS.forEach(function (v) {
         var btn = document.createElement('button');
         btn.textContent = v;
-        if (String(v) === String(currentRating)) btn.classList.add('active');
+        if (currentRating && String(v) === String(currentRating)) {
+          btn.classList.add('active');
+        }
         btn.onclick = function () {
+          var wasActive = btn.classList.contains('active');
           container.querySelectorAll('button').forEach(function (b) {
             b.classList.remove('active');
           });
-          btn.classList.add('active');
+          if (!wasActive) {
+            btn.classList.add('active');
+          }
         };
         container.append(btn);
       });
@@ -639,7 +644,7 @@ Logit.LibraryPage = {
     $('saveBtn').onclick = async function () {
       var m = state.current;
       var activeRating = $('eRating').querySelector('button.active');
-      if (activeRating) m.r = activeRating.textContent;
+      m.r = activeRating ? activeRating.textContent : null;
       m.dr = $('eDirector').value;
       m.lg = $('eLang').value;
       m.ct = $('eCountry').value;

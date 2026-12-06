@@ -326,8 +326,7 @@ Logit.ProfilePage = {
         'https://api.tmdb.org/3/search/movie?api_key=' +
           API +
           '&query=' +
-          encodeURIComponent(query),
-        { signal: this._favSearchController.signal }
+          encodeURIComponent(query)
       );
       if (!data || !data.results) return;
       var self = this;
@@ -339,9 +338,9 @@ Logit.ProfilePage = {
         item.dataset.title = m.title;
         item.dataset.poster = m.poster_path || '';
         var poster = m.poster_path
-          ? '<img src="' + Logit.Utils.img(m.poster_path, 'w185') + '" onerror="Logit.Utils.handleImgError(this)" ' +
-            m.poster_path +
-            '" alt="' +
+          ? '<img src="' +
+            Logit.Utils.esc(Logit.Utils.img(m.poster_path, 'w185')) +
+            '" onerror="Logit.Utils.handleImgError(this)" alt="' +
             Logit.Utils.esc(m.title) +
             '">'
           : '';
@@ -439,6 +438,9 @@ Logit.ProfilePage = {
         },
         { onConflict: 'user_id' }
       );
+      if (Logit.Storage && typeof Logit.Storage.scheduleAutoBackup === 'function') {
+        Logit.Storage.scheduleAutoBackup();
+      }
     } catch (e) {
       console.error('Failed to sync favorites:', e);
     }
@@ -483,7 +485,11 @@ Logit.ProfilePage = {
         },
         { onConflict: 'user_id' }
       );
-      if (error) console.warn('Avatar sync error:', error.message);
+      if (error) {
+        console.warn('Avatar sync error:', error.message);
+      } else if (Logit.Storage && typeof Logit.Storage.scheduleAutoBackup === 'function') {
+        Logit.Storage.scheduleAutoBackup();
+      }
     } catch (e) {
       console.warn('Avatar sync failed:', e);
     }
@@ -502,6 +508,9 @@ Logit.ProfilePage = {
         },
         { onConflict: 'user_id' }
       );
+      if (Logit.Storage && typeof Logit.Storage.scheduleAutoBackup === 'function') {
+        Logit.Storage.scheduleAutoBackup();
+      }
     } catch (e) {}
   },
 
@@ -814,7 +823,8 @@ Logit.ProfilePage = {
         var text = ($('importText') || {}).value;
         if (!text || !text.trim()) return;
         var API = Logit.Config.getApiKey();
-        var movies = await Logit.Storage.loadMovies();
+        var loadRes = await Logit.Storage.loadMovies();
+        var movies = (loadRes && Array.isArray(loadRes.movies)) ? loadRes.movies : [];
         var statusEl = $('importStatus');
         var btn = $('importStartBtn');
 
@@ -857,9 +867,13 @@ Logit.ProfilePage = {
                     failed++;
                     continue;
                   }
+                  var slimRating =
+                    entry.r !== undefined && entry.r !== null && entry.r !== '' && Number(entry.r) > 0
+                      ? entry.r
+                      : null;
                   var newMovie = Logit.MovieFactory.fromTMDB(
                     detail,
-                    entry.r || 3,
+                    slimRating,
                     entry.w || '1st Watch',
                     entry.d || Logit.Import.normalizeDate(null)
                   );
@@ -994,7 +1008,9 @@ Logit.ProfilePage = {
               : Logit.Movies.watchType(movies, detail2.title || '');
             var newMovie2 = Logit.MovieFactory.fromTMDB(
               detail2,
-              entry2.rating || 3,
+              entry2.rating !== undefined && entry2.rating !== null && entry2.rating !== '' && Number(entry2.rating) > 0
+                ? entry2.rating
+                : null,
               watch,
               Logit.Import.normalizeDate(entry2.date)
             );
@@ -1330,8 +1346,7 @@ Logit.ProfilePage = {
         'https://api.tmdb.org/3/search/person?api_key=' +
           API +
           '&query=' +
-          encodeURIComponent(query),
-        { signal: this._dirSearchController.signal }
+          encodeURIComponent(query)
       );
       if (!data || !data.results) return;
       var directors = data.results.filter(function (p) {
@@ -1346,7 +1361,7 @@ Logit.ProfilePage = {
         item.setAttribute('data-url', imgUrl);
         item.innerHTML =
           '<img src="' +
-          imgUrl +
+          Logit.Utils.esc(imgUrl) +
           '" alt="' +
           Logit.Utils.esc(p.name) +
           '"><div class="directorItemInfo"><div class="directorItemName">' +
