@@ -36,6 +36,22 @@ async function testAsync(name, fn) {
   }
 }
 
+function mockNavigator(onLine) {
+  const prevDesc = Object.getOwnPropertyDescriptor(global, 'navigator');
+  Object.defineProperty(global, 'navigator', {
+    value: { onLine: Boolean(onLine) },
+    configurable: true,
+    writable: true
+  });
+  return () => {
+    if (prevDesc) {
+      Object.defineProperty(global, 'navigator', prevDesc);
+    } else {
+      delete global.navigator;
+    }
+  };
+}
+
 async function runAllTests() {
   console.log('====================================================');
   console.log('Running Log!t Automated Test Suite');
@@ -341,7 +357,7 @@ async function runAllTests() {
   await testAsync('updatePending updates offline items even while online and preserves metadata', async () => {
     const store = {};
     const prevLS = global.localStorage;
-    const prevNav = global.navigator;
+    const restoreNav = mockNavigator(true);
     const prevAuth = global.Logit.Auth;
     const prevSupabase = global.Logit.Supabase;
 
@@ -350,7 +366,6 @@ async function runAllTests() {
       setItem: (k, v) => { store[k] = String(v); },
       removeItem: (k) => { delete store[k]; }
     };
-    global.navigator = { onLine: true };
     global.Logit.Auth = { getUserId: () => 'user_test' };
     global.Logit.Supabase = {
       getClient: () => ({
@@ -408,7 +423,7 @@ async function runAllTests() {
       assert.strictEqual(savedList[0].is_rewatch, true);
     } finally {
       global.localStorage = prevLS;
-      global.navigator = prevNav;
+      restoreNav();
       global.Logit.Auth = prevAuth;
       global.Logit.Supabase = prevSupabase;
     }
@@ -419,7 +434,7 @@ async function runAllTests() {
     const prevFactory = global.Logit.MovieFactory;
     const prevStorage = global.Logit.Storage;
     const prevLS = global.localStorage;
-    const prevNav = global.navigator;
+    const restoreNav = mockNavigator(false);
 
     const store = {};
     global.localStorage = {
@@ -427,7 +442,6 @@ async function runAllTests() {
       setItem: (k, v) => { store[k] = String(v); },
       removeItem: (k) => { delete store[k]; }
     };
-    global.navigator = { onLine: false };
     global.Logit.MovieFactory = {
       generateUUID: () => 'uuid-test',
       fromTMDB: (d, r, w, date) => ({ id: 'uuid-test', tmdb_id: String(d.id), t: d.title, r, w, d: date })
@@ -467,7 +481,7 @@ async function runAllTests() {
       global.Logit.MovieFactory = prevFactory;
       global.Logit.Storage = prevStorage;
       global.localStorage = prevLS;
-      global.navigator = prevNav;
+      restoreNav();
     }
   });
 
@@ -617,6 +631,510 @@ async function runAllTests() {
     assert.ok(schema.includes('CREATE TABLE IF NOT EXISTS pending_movies'));
     assert.ok(schema.includes('CREATE TABLE IF NOT EXISTS settings'));
     assert.ok(schema.includes('CREATE TABLE IF NOT EXISTS users'));
+    assert.ok(schema.includes('idx_users_username_ci_unique'));
+    assert.ok(schema.includes('lower(trim(username))'));
+  });
+
+  test('supabase/username-uniqueness-migration.sql enforces CI uniqueness with pre-flight duplicate check', () => {
+    assert.ok(fs.existsSync('supabase/username-uniqueness-migration.sql'));
+    const sql = fs.readFileSync('supabase/username-uniqueness-migration.sql', 'utf8');
+    assert.ok(sql.includes('HAVING count(*) > 1'), 'Must pre-check duplicates before altering constraints');
+    assert.ok(sql.includes('idx_users_username_ci_unique'));
+    assert.ok(sql.includes('lower(trim(username))'));
+  });
+
+  test('supabase/drive-tokens-migration.sql enforces strict RLS denial on client token access', () => {
+    assert.ok(fs.existsSync('supabase/drive-tokens-migration.sql'));
+    const sql = fs.readFileSync('supabase/drive-tokens-migration.sql', 'utf8');
+    assert.ok(sql.includes('ENABLE ROW LEVEL SECURITY'));
+    assert.ok(sql.includes('USING (false)'));
+  });
+
+  // ----------------------------------------------------
+  // SUITE 7: Regression Suite — Usernames, Ratings, Drive, Pending Recovery & RLS
+  // ----------------------------------------------------
+  console.log('\n7. Comprehensive Regression Tests');
+  const Auth = require('../js/auth.js');
+  const MovieFactory = require('../js/movieFactory.js');
+  const Storage = require('../js/storage.js');
+  const Drive = require('../js/drive.js');
+
+  test('Case-insensitive username normalization treats Suzal, suzal, and SUZAL identically', () => {
+    assert.strictEqual(Auth.normalizeUsername('Suzal'), 'suzal');
+    assert.strictEqual(Auth.normalizeUsername('  suzal  '), 'suzal');
+    assert.strictEqual(Auth.normalizeUsername('SUZAL'), 'suzal');
+    assert.strictEqual(Auth.validateUsername(' A ').valid, false);
+    assert.strictEqual(Auth.validateUsername('user@gmail.com').valid, false);
+    assert.strictEqual(Auth.validateUsername('  Suzal  ').normalized, 'suzal');
+  });
+
+  await testAsync('Concurrent/duplicate username claims are rejected authoritatively (RPC & 23505)', async () => {
+    const prevSupabase = global.Logit.Supabase;
+    const prevLS = global.localStorage;
+    const store = {};
+    global.localStorage = {
+      getItem: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
+      setItem: (k, v) => { store[k] = String(v); },
+      removeItem: (k) => { delete store[k]; }
+    };
+
+    const claimed = new Set(['suzal']);
+    let allowRpcBypass = false;
+
+    global.Logit.Supabase = {
+      getClient: () => ({
+        rpc: async (fn, args) => {
+          if (fn === 'check_username_available') {
+            if (allowRpcBypass) return { data: true, error: null };
+            const norm = String(args.check_username || '').trim().toLowerCase();
+            return { data: !claimed.has(norm), error: null };
+          }
+          return { data: null, error: null };
+        },
+        auth: {
+          signUp: async ({ email }) => ({
+            data: { user: { id: 'u_race', email, user_metadata: { username: 'suzal' } }, session: { access_token: 'tok' } },
+            error: null
+          }),
+          updateUser: async () => ({ error: null }),
+          signOut: async () => ({ error: null })
+        },
+        from: () => ({
+          upsert: async () => ({
+            error: { code: '23505', message: 'duplicate key value violates unique constraint "idx_users_username_ci_unique"' }
+          })
+        })
+      })
+    };
+
+    try {
+      // 1. Pre-check rejects "SUZAL" because "suzal" is claimed
+      const r1 = await Auth.signUpWithEmail('other@gmail.com', 'secret123', 'SUZAL');
+      assert.strictEqual(r1.success, false);
+      assert.ok(/taken/i.test(r1.error));
+
+      // 2. Simulate simultaneous race where RPC returned true for both, DB unique constraint rejects second
+      allowRpcBypass = true;
+      const r2 = await Auth.signUpWithEmail('race@gmail.com', 'secret123', 'Suzal');
+      assert.strictEqual(r2.success, false);
+      assert.ok(/taken/i.test(r2.error));
+    } finally {
+      global.Logit.Supabase = prevSupabase;
+      global.localStorage = prevLS;
+    }
+  });
+
+  await testAsync('Unrated movie creation, bulk logging, and explicit ratings are preserved accurately', async () => {
+    const savedRows = [];
+    const prevLS = global.localStorage;
+    const restoreNav = mockNavigator(true);
+    const prevAuth = global.Logit.Auth;
+    const prevSupabase = global.Logit.Supabase;
+    const prevStorage = global.Logit.Storage;
+    const prevFactory = global.Logit.MovieFactory;
+
+    const store = {};
+    global.localStorage = {
+      getItem: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
+      setItem: (k, v) => { store[k] = String(v); },
+      removeItem: (k) => { delete store[k]; }
+    };
+    global.Logit.Auth = { getUserId: () => 'u_ratings' };
+    global.Logit.MovieFactory = MovieFactory;
+    global.Logit.Storage = Storage;
+    global.Logit.Supabase = {
+      getClient: () => ({
+        from: (table) => ({
+          insert: async (rows) => {
+            if (table === 'movies') savedRows.push(...rows);
+            return { error: null };
+          },
+          update: () => ({
+            eq: () => ({
+              eq: () => ({
+                select: async () => ({ data: [{ id: 'p_unrated', status: 'completed' }], error: null })
+              })
+            })
+          })
+        })
+      })
+    };
+
+    try {
+      // Unrated creation via MovieFactory -> Storage
+      const unrated = MovieFactory.fromTMDB({ id: 100, title: 'Unrated Film', release_date: '2024-01-01', genres: [] }, null, '1st Watch', '2026-12-06');
+      assert.strictEqual(unrated.r, null);
+      const savedUnrated = await Storage.saveMovie(unrated, 'create');
+      assert.strictEqual(savedUnrated.r, null);
+
+      // Empty string / 0 rating coerced safely to null (never 5 or 3 or 0)
+      const zeroRated = MovieFactory.fromTMDB({ id: 101, title: 'Zero Film', release_date: '2024-01-01', genres: [] }, '', '1st Watch', '2026-12-06');
+      assert.strictEqual(zeroRated.r, null);
+
+      // Unrated pending completion (simulating bulk log with null rating)
+      const completedUnrated = await Pending.completePending(
+        'p_unrated',
+        { id: 102, title: 'Pending Unrated', release_date: '2024-02-01', genres: [] },
+        null,
+        false,
+        '2026-12-06',
+        []
+      );
+      assert.strictEqual(completedUnrated.r, null);
+
+      // Explicit rating preserved
+      const completedRated = await Pending.completePending(
+        'p_rated',
+        { id: 103, title: 'Pending Rated', release_date: '2024-02-01', genres: [] },
+        '4.5',
+        false,
+        '2026-12-06',
+        []
+      );
+      assert.strictEqual(completedRated.r, '4.5');
+      assert.strictEqual(savedRows[0].r, null);
+      assert.strictEqual(savedRows[1].r, null);
+      assert.strictEqual(savedRows[2].r, '4.5');
+    } finally {
+      global.localStorage = prevLS;
+      restoreNav();
+      global.Logit.Auth = prevAuth;
+      global.Logit.Supabase = prevSupabase;
+      global.Logit.Storage = prevStorage;
+      global.Logit.MovieFactory = prevFactory;
+    }
+  });
+
+  await testAsync('Null ratings survive Google Drive backup and restore round-trip', async () => {
+    const prevLS = global.localStorage;
+    const prevSS = global.sessionStorage;
+    const prevFetch = global.fetch;
+    const prevStorage = global.Logit.Storage;
+    const prevAuth = global.Logit.Auth;
+    const prevSupabase = global.Logit.Supabase;
+
+    const store = {};
+    const sstore = {};
+    global.localStorage = {
+      getItem: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
+      setItem: (k, v) => { store[k] = String(v); },
+      removeItem: (k) => { delete store[k]; }
+    };
+    global.sessionStorage = {
+      getItem: (k) => (Object.prototype.hasOwnProperty.call(sstore, k) ? sstore[k] : null),
+      setItem: (k, v) => { sstore[k] = String(v); },
+      removeItem: (k) => { delete sstore[k]; }
+    };
+
+    let uploadedJson = null;
+    const bulkRestored = [];
+
+    global.Logit.Auth = { getUserId: () => 'u_drive' };
+    global.Logit.Supabase = null;
+    global.Logit.Storage = {
+      loadMovies: async () => ({
+        movies: [
+          { id: 'm_1', t: 'Unrated Movie', r: null, d: '2026-12-01' },
+          { id: 'm_2', t: 'Rated Movie', r: '4.5', d: '2026-12-02' }
+        ],
+        error: null
+      }),
+      saveMoviesBulk: async (list) => {
+        bulkRestored.push(...list);
+        return list.length;
+      }
+    };
+
+    global.fetch = async (url, opts = {}) => {
+      if (url.includes('files?q=') && decodeURIComponent(url).includes("mimeType = 'application/vnd.google-apps.folder'")) {
+        return { ok: true, status: 200, json: async () => ({ files: [{ id: 'folder_1', name: 'Logit' }] }) };
+      }
+      if (url.includes('files?q=')) {
+        return { ok: true, status: 200, json: async () => ({ files: uploadedJson ? [{ id: 'file_1', name: 'logit-2-movies.json', createdTime: '2026-12-06T12:00:00Z' }] : [] }) };
+      }
+      if (url.includes('upload/drive/v3/files?uploadType=multipart')) {
+        const bodyStr = String(opts.body || '');
+        const jsonPart = bodyStr.split('\r\n\r\n')[2].split('\r\n--')[0];
+        uploadedJson = jsonPart;
+        return { ok: true, status: 200, json: async () => ({ id: 'file_1' }) };
+      }
+      if (url.includes('alt=media')) {
+        return { ok: true, status: 200, text: async () => uploadedJson };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    };
+
+    try {
+      Drive.clearToken();
+      Drive._accessToken = 'valid_tok';
+      Drive._expiresAt = Date.now() + 3600000;
+      Drive._authMode = 'browser';
+
+      const bRes = await Drive.backup({ auto: false });
+      assert.strictEqual(bRes.success, true, bRes.message);
+      const parsedBackup = JSON.parse(uploadedJson);
+      assert.strictEqual(parsedBackup.movies[0].r, null);
+      assert.strictEqual(parsedBackup.movies[1].r, '4.5');
+
+      const rRes = await Drive.restore();
+      assert.strictEqual(rRes.success, true, rRes.message);
+      assert.strictEqual(bulkRestored.length, 2);
+      assert.strictEqual(bulkRestored[0].r, null);
+      assert.strictEqual(bulkRestored[1].r, '4.5');
+    } finally {
+      Drive.clearToken();
+      global.localStorage = prevLS;
+      global.sessionStorage = prevSS;
+      global.fetch = prevFetch;
+      global.Logit.Storage = prevStorage;
+      global.Logit.Auth = prevAuth;
+      global.Logit.Supabase = prevSupabase;
+    }
+  });
+
+  await testAsync('Expired Google access tokens are cleared safely and never fake reconnection', async () => {
+    const prevLS = global.localStorage;
+    const prevSS = global.sessionStorage;
+    const store = {
+      logit_drive_token: 'expired_tok',
+      logit_drive_token_expires_at: String(Date.now() - 10000),
+      logit_drive_auth_mode: 'browser',
+      logit_drive_connected: 'true'
+    };
+    const sstore = {};
+    global.localStorage = {
+      getItem: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
+      setItem: (k, v) => { store[k] = String(v); },
+      removeItem: (k) => { delete store[k]; }
+    };
+    global.sessionStorage = {
+      getItem: (k) => (Object.prototype.hasOwnProperty.call(sstore, k) ? sstore[k] : null),
+      setItem: (k, v) => { sstore[k] = String(v); },
+      removeItem: (k) => { delete sstore[k]; }
+    };
+
+    try {
+      Drive._initialized = false;
+      Drive._accessToken = null;
+      Drive._expiresAt = 0;
+      Drive.init();
+
+      assert.strictEqual(Drive.isAuthenticated(), false);
+      assert.strictEqual(Drive.getStatus().state, 'failed');
+      assert.strictEqual(await Drive.ensureValidToken(), false);
+      assert.strictEqual(store.logit_drive_token, undefined);
+    } finally {
+      Drive.clearToken();
+      global.localStorage = prevLS;
+      global.sessionStorage = prevSS;
+    }
+  });
+
+  await testAsync('Drive backup prevents overlapping operations and schedules retry on transient failure', async () => {
+    const prevLS = global.localStorage;
+    const prevSS = global.sessionStorage;
+    const prevStorage = global.Logit.Storage;
+    const store = {};
+    const sstore = {};
+    global.localStorage = {
+      getItem: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
+      setItem: (k, v) => { store[k] = String(v); },
+      removeItem: (k) => { delete store[k]; }
+    };
+    global.sessionStorage = {
+      getItem: (k) => (Object.prototype.hasOwnProperty.call(sstore, k) ? sstore[k] : null),
+      setItem: (k, v) => { sstore[k] = String(v); },
+      removeItem: (k) => { delete sstore[k]; }
+    };
+
+    let loadCalls = 0;
+    global.Logit.Storage = {
+      loadMovies: async () => {
+        loadCalls++;
+        await new Promise((r) => setTimeout(r, 25));
+        return { movies: null, error: 'Simulated network timeout' };
+      }
+    };
+
+    try {
+      Drive.clearToken();
+      Drive._accessToken = 'valid_tok';
+      Drive._expiresAt = Date.now() + 3600000;
+      Drive._authMode = 'browser';
+
+      // Trigger two overlapping backups simultaneously -> only 1 execution runs at once, 2nd queues
+      const [res1, res2] = await Promise.all([
+        Drive.backup({ auto: true }),
+        Drive.backup({ auto: true })
+      ]);
+
+      assert.strictEqual(res1.success, false);
+      assert.strictEqual(res2.success, false);
+      assert.strictEqual(loadCalls, 1, 'Overlapping backup call should share active flight instead of colliding');
+      assert.strictEqual(Drive.getStatus().state, 'failed');
+      assert.ok(Drive._retryTimer !== null || Drive._retryCount >= 1, 'Transient failure should schedule backoff retry');
+    } finally {
+      Drive.clearToken();
+      global.localStorage = prevLS;
+      global.sessionStorage = prevSS;
+      global.Logit.Storage = prevStorage;
+    }
+  });
+
+  await testAsync('Pending completion is idempotent on retry and reconciles failed pending status updates safely', async () => {
+    const store = {};
+    const prevLS = global.localStorage;
+    const restoreNav = mockNavigator(true);
+    const prevAuth = global.Logit.Auth;
+    const prevSupabase = global.Logit.Supabase;
+    const prevStorage = global.Logit.Storage;
+    const prevFactory = global.Logit.MovieFactory;
+
+    global.localStorage = {
+      getItem: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
+      setItem: (k, v) => { store[k] = String(v); },
+      removeItem: (k) => { delete store[k]; }
+    };
+    global.Logit.Auth = { getUserId: () => 'u_reconcile' };
+    global.Logit.MovieFactory = MovieFactory;
+
+    let movieInserts = 0;
+    let shouldFailPendingUpdate = true;
+    let cloudPendingStatus = 'matched';
+
+    global.Logit.Storage = {
+      saveMovie: async (m) => {
+        movieInserts++;
+        return m;
+      }
+    };
+
+    global.Logit.Supabase = {
+      getClient: () => ({
+        from: (table) => ({
+          select: () => ({
+            eq: () => ({
+              order: () => ({
+                in: async () => ({
+                  data: cloudPendingStatus === 'matched'
+                    ? [{ id: 'p_rec_1', user_id: 'u_reconcile', movie_title: 'Arrival', status: 'matched', tmdb_id: '329865', metadata: {} }]
+                    : [],
+                  error: null
+                })
+              })
+            })
+          }),
+          update: () => ({
+            eq: () => ({
+              eq: () => ({
+                select: async () => {
+                  if (shouldFailPendingUpdate) {
+                    return { data: null, error: { message: 'Temporary Supabase outage' } };
+                  }
+                  cloudPendingStatus = 'completed';
+                  return { data: [{ id: 'p_rec_1', user_id: 'u_reconcile', movie_title: 'Arrival', status: 'completed' }], error: null };
+                }
+              })
+            })
+          })
+        })
+      })
+    };
+
+    try {
+      // 1. First attempt: movie saves, pending status update fails -> explicit error with movieSaved=true
+      let caught = null;
+      try {
+        await Pending.completePending(
+          'p_rec_1',
+          { id: 329865, title: 'Arrival', release_date: '2016-11-10', genres: [] },
+          null,
+          false,
+          '2026-12-06',
+          []
+        );
+      } catch (e) {
+        caught = e;
+      }
+      assert.ok(caught && caught.movieSaved === true, 'Expected movieSaved=true error, got: ' + (caught ? caught.message : 'null'));
+      assert.strictEqual(movieInserts, 1);
+
+      // 2. While waiting for reconciliation, loadPending hides it from active queue so user does not double-log
+      const activeDuringOutage = await Pending.loadPending('pending');
+      assert.strictEqual(activeDuringOutage.pending.length, 0);
+
+      // 3. Retry completePending after network recovers -> reconciles status WITHOUT inserting duplicate movie
+      shouldFailPendingUpdate = false;
+      const recovered = await Pending.completePending(
+        'p_rec_1',
+        { id: 329865, title: 'Arrival', release_date: '2016-11-10', genres: [] },
+        null,
+        false,
+        '2026-12-06',
+        []
+      );
+      assert.strictEqual(movieInserts, 1, 'Retry must NOT create a duplicate movie in library');
+      assert.strictEqual(recovered.r, null);
+      assert.strictEqual(cloudPendingStatus, 'completed');
+    } finally {
+      global.localStorage = prevLS;
+      restoreNav();
+      global.Logit.Auth = prevAuth;
+      global.Logit.Supabase = prevSupabase;
+      global.Logit.Storage = prevStorage;
+      global.Logit.MovieFactory = prevFactory;
+    }
+  });
+
+  await testAsync('Account isolation scopes Storage and Pending queues strictly to active user_id', async () => {
+    const prevLS = global.localStorage;
+    const prevAuth = global.Logit.Auth;
+    const prevSupabase = global.Logit.Supabase;
+
+    const store = {};
+    global.localStorage = {
+      getItem: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
+      setItem: (k, v) => { store[k] = String(v); },
+      removeItem: (k) => { delete store[k]; }
+    };
+
+    const userMovies = {
+      user_A: [{ id: 'mA', user_id: 'user_A', t: 'Movie A' }],
+      user_B: [{ id: 'mB', user_id: 'user_B', t: 'Movie B' }]
+    };
+
+    let activeUid = 'user_A';
+    global.Logit.Auth = { getUserId: () => activeUid };
+    global.Logit.Supabase = {
+      getClient: () => ({
+        from: () => ({
+          select: () => ({
+            eq: (_col, uid) => ({
+              order: () => ({
+                order: () => ({
+                  range: async () => ({ data: userMovies[uid] || [], error: null })
+                })
+              })
+            })
+          })
+        })
+      })
+    };
+
+    try {
+      const resA = await Storage.loadMovies();
+      assert.strictEqual(resA.movies.length, 1);
+      assert.strictEqual(resA.movies[0].t, 'Movie A');
+
+      activeUid = 'user_B';
+      const resB = await Storage.loadMovies();
+      assert.strictEqual(resB.movies.length, 1);
+      assert.strictEqual(resB.movies[0].t, 'Movie B');
+    } finally {
+      global.localStorage = prevLS;
+      global.Logit.Auth = prevAuth;
+      global.Logit.Supabase = prevSupabase;
+    }
   });
 
   console.log('\n====================================================');
