@@ -531,10 +531,12 @@ Logit.PendingPage = {
       const releaseLabel = releaseDate || releaseYear;
       const isMatched = item.status === 'matched' || !!item.tmdb_id;
 
-      // Rating chip
-      const ratingBadge = item.rating
+      // Rating chip (explicitly render No Rating for unrated items)
+      const hasCardRating =
+        item.rating !== undefined && item.rating !== null && item.rating !== '' && Number(item.rating) >= 0.5;
+      const ratingBadge = hasCardRating
         ? `<span class="metaItemChip ratingChip">★ ${parseFloat(item.rating).toFixed(1)}</span>`
-        : '';
+        : `<span class="metaItemChip ratingChip unrated">No Rating</span>`;
 
       // Watch Date chip
       let dateText = item.watch_date || '';

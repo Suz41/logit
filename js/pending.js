@@ -631,6 +631,7 @@ Logit.Pending = {
         } catch (recErr) {
           const err = new Error('Movie already saved to library; pending status reconciliation retry failed: ' + recErr.message);
           err.movieSaved = true;
+          err.stage = 'pending_status_update';
           err.movie = existingRec.movie;
           err.reconcileQueued = true;
           throw err;
@@ -668,8 +669,14 @@ Logit.Pending = {
         resolvedWatchDate
       );
 
-      // Save to user library
-      await Logit.Storage.saveMovie(movie, 'create');
+      // Save to user library (explicitly tag movie save failures vs status update failures)
+      try {
+        await Logit.Storage.saveMovie(movie, 'create');
+      } catch (saveErr) {
+        saveErr.movieSaved = false;
+        saveErr.stage = 'movie_save';
+        throw saveErr;
+      }
 
       const pendingUpdates = {
         status: 'completed',
@@ -704,6 +711,7 @@ Logit.Pending = {
       } catch (statusErr) {
         const err = new Error('Movie saved to library, but failed to mark pending item completed: ' + statusErr.message);
         err.movieSaved = true;
+        err.stage = 'pending_status_update';
         err.movie = movie;
         err.reconcileQueued = true;
         throw err;

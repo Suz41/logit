@@ -296,7 +296,7 @@ Logit.LibraryPage = {
         var meta = [
           random.yr,
           random.dr,
-          random.r ? random.r + '/5' : '',
+          random.r ? random.r + '/5' : 'No Rating',
           random.d
         ]
           .filter(Boolean)
