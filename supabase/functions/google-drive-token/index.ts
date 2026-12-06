@@ -2,6 +2,7 @@ import { serve } from 'https://deno.land/std@0.208.0/http/server.ts';
 import {
   corsHeaders,
   decryptSecret,
+  encryptSecret,
   getAuthenticatedUser,
   getServiceAdmin,
   jsonResponse
@@ -84,13 +85,14 @@ serve(async (req) => {
 
   const refreshJson = await refreshRes.json();
   if (!refreshRes.ok || refreshJson.error) {
-    if (refreshJson.error === 'invalid_grant') {
+    if (refreshJson.error === 'invalid_grant' || refreshRes.status === 401) {
       // Token revoked or expired on Google side; clean up owned record
       await admin.from('user_drive_tokens').delete().eq('user_id', user.id);
       return jsonResponse(
         {
           connected: false,
           expired: true,
+          revoked: true,
           error: 'Google Drive authorization was revoked or expired. Please reconnect.'
         },
         401
@@ -100,6 +102,33 @@ serve(async (req) => {
       { error: refreshJson.error_description || refreshJson.error || 'Token refresh failed' },
       502
     );
+  }
+
+  if (!refreshJson.access_token) {
+    return jsonResponse(
+      { error: 'Google token endpoint returned no access token' },
+      502
+    );
+  }
+
+  // Handle Google refresh-token rotation by encrypting & persisting the rotated refresh token
+  if (refreshJson.refresh_token) {
+    try {
+      const { ciphertext, iv } = await encryptSecret(refreshJson.refresh_token, encryptionKey);
+      const { error: rotateErr } = await admin
+        .from('user_drive_tokens')
+        .update({
+          encrypted_refresh_token: ciphertext,
+          token_iv: iv,
+          updated_at: new Date().toISOString()
+        })
+        .eq('user_id', user.id);
+      if (rotateErr) {
+        return jsonResponse({ error: 'Failed to store rotated Drive refresh token' }, 500);
+      }
+    } catch {
+      return jsonResponse({ error: 'Failed to encrypt rotated Drive refresh token' }, 500);
+    }
   }
 
   const expiresIn = Number(refreshJson.expires_in || 3600);

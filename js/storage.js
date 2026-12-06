@@ -195,16 +195,11 @@ Logit.Storage = {
         try {
           if (typeof Logit.Drive.triggerAutoBackup === 'function') {
             await Logit.Drive.triggerAutoBackup();
-          } else {
-            if (!Logit.Drive.isAuthenticated() && localStorage.getItem('logit_drive_connected') === 'true') {
-              Logit.Drive.init();
-            }
-            if (Logit.Drive.isAuthenticated()) {
-              await Logit.Drive.backup();
-            }
+          } else if (Logit.Drive.isAuthenticated && Logit.Drive.isAuthenticated()) {
+            await Logit.Drive.backup();
           }
         } catch (e) {
-          console.warn('[Drive] Background auto-backup failed:', e);
+          console.warn('[Drive] Auto-backup while app is open failed:', e);
         }
       }
     }, 5000);

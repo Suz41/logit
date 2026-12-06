@@ -41,10 +41,15 @@ Logit.ProfilePage = {
       await this.loadFavoritesFromCloud();
       this.loadFavorites();
       this.updateStorageInfo();
-      // Initialize Google Drive for auto-backup & live status updates
+      // Initialize Google Drive for in-app auto-backup & live status updates
       if (Logit.Drive) {
         Logit.Drive.init();
-        if (Logit.Drive.isAuthenticated()) {
+        if (typeof Logit.Drive.ensureValidToken === 'function') {
+          var driveProfile = this;
+          Logit.Drive.ensureValidToken().then(function (ok) {
+            if (ok) driveProfile.refreshBackupTimeFromDrive();
+          }).catch(function () {});
+        } else if (Logit.Drive.isAuthenticated()) {
           this.refreshBackupTimeFromDrive();
         }
       }

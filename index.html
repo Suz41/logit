@@ -441,8 +441,8 @@
           if (userId) localStorage.setItem('logit_user_id', userId);
           if (Logit.Pending) Logit.Pending.updateBadges();
 
-          // Initialize Google Drive for background auto-backup if previously connected
-          if (Logit.Drive && (localStorage.getItem('logit_drive_connected') === 'true' || localStorage.getItem('logit_drive_token'))) {
+          // Initialize Google Drive so persistent Edge authorization & automatic backup work while Log!t is open
+          if (Logit.Drive) {
             Logit.Drive.init();
           }
         });

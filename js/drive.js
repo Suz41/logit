@@ -163,7 +163,17 @@ Logit.Drive = {
   },
 
   /**
-   * Initialize Google Auth clients, validate stored token expiry, and restore Edge session if available.
+   * Scrub any legacy persisted Google access tokens or expiry metadata from browser storage.
+   * Access tokens must live in JS memory only; persistent reconnection uses server-side Edge Functions.
+   */
+  _scrubLegacyStoredTokens() {
+    this._sessionRemove(this._TOKEN_KEY);
+    this._storageRemove(this._TOKEN_KEY);
+    this._storageRemove(this._EXPIRY_KEY);
+  },
+
+  /**
+   * Initialize Google Auth clients, remove any legacy stored access tokens, and restore Edge session if available.
    */
   init() {
     var savedStatusRaw = this._storageGet(this._STATUS_KEY);
@@ -178,16 +188,12 @@ Logit.Drive = {
       this._status.lastBackup = parseInt(savedLastBackup, 10) || null;
     }
 
+    var hadLegacyToken = Boolean(this._sessionGet(this._TOKEN_KEY) || this._storageGet(this._TOKEN_KEY));
+    this._scrubLegacyStoredTokens();
+
     this._authMode = this._storageGet(this._AUTH_MODE_KEY) || 'browser';
-    var savedToken = this._sessionGet(this._TOKEN_KEY) || this._storageGet(this._TOKEN_KEY);
-    var savedExpiry = parseInt(this._storageGet(this._EXPIRY_KEY) || '0', 10) || 0;
     var savedEmail = this._storageGet(this._USER_EMAIL_KEY);
     var savedName = this._storageGet(this._USER_NAME_KEY);
-
-    if (savedToken) {
-      this._accessToken = savedToken;
-      this._expiresAt = savedExpiry;
-    }
 
     if (this._accessToken && this.isTokenExpired()) {
       this._handleExpiredToken();
@@ -201,10 +207,17 @@ Logit.Drive = {
     } else if (this._authMode === 'edge' && this._storageGet(this._CONNECTED_KEY) === 'true') {
       this._setStatus({
         state: 'connected',
+        lastError: null,
         email: savedEmail,
         name: savedName
       });
       this.refreshTokenFromServer().catch(function () {});
+    } else if (hadLegacyToken || (this._authMode !== 'edge' && this._storageGet(this._CONNECTED_KEY) === 'true')) {
+      this._storageRemove(this._CONNECTED_KEY);
+      this._setStatus({
+        state: 'failed',
+        lastError: 'Google Drive session expired. Please reconnect.'
+      });
     } else if (!this._initialized) {
       // Probe Edge Function status if user is signed into Supabase
       this._probeEdgeConnection();
@@ -219,9 +232,7 @@ Logit.Drive = {
   _handleExpiredToken() {
     this._accessToken = null;
     this._expiresAt = 0;
-    this._sessionRemove(this._TOKEN_KEY);
-    this._storageRemove(this._TOKEN_KEY);
-    this._storageRemove(this._EXPIRY_KEY);
+    this._scrubLegacyStoredTokens();
 
     if (this._authMode === 'edge') {
       this.refreshTokenFromServer().catch(function () {});
@@ -251,6 +262,7 @@ Logit.Drive = {
           email: res.email || null,
           name: res.name || null
         });
+        await this.refreshTokenFromServer();
       }
     } catch (_) {
       /* Edge functions not deployed yet or user not linked; remain disconnected */
@@ -300,9 +312,7 @@ Logit.Drive = {
     this._accessToken = response.access_token;
     this._expiresAt = Date.now() + expiresIn * 1000;
     this._authMode = 'browser';
-    this._sessionSet(this._TOKEN_KEY, response.access_token);
-    this._storageSet(this._TOKEN_KEY, response.access_token);
-    this._storageSet(this._EXPIRY_KEY, String(this._expiresAt));
+    this._scrubLegacyStoredTokens();
     this._storageSet(this._AUTH_MODE_KEY, 'browser');
     this._storageSet(this._CONNECTED_KEY, 'true');
     this._setStatus({ state: 'connected', lastError: null });
@@ -420,9 +430,7 @@ Logit.Drive = {
               self._accessToken = exchanged.access_token;
               self._expiresAt = exchanged.expires_at || Date.now() + Number(exchanged.expires_in || 3600) * 1000;
               self._authMode = 'edge';
-              self._sessionSet(self._TOKEN_KEY, self._accessToken);
-              self._storageSet(self._TOKEN_KEY, self._accessToken);
-              self._storageSet(self._EXPIRY_KEY, String(self._expiresAt));
+              self._scrubLegacyStoredTokens();
               self._storageSet(self._AUTH_MODE_KEY, 'edge');
               self._storageSet(self._CONNECTED_KEY, 'true');
               if (exchanged.email) self._storageSet(self._USER_EMAIL_KEY, exchanged.email);
@@ -493,12 +501,12 @@ Logit.Drive = {
       if (!data || !data.connected || !data.access_token) {
         this._accessToken = null;
         this._expiresAt = 0;
-        this._sessionRemove(this._TOKEN_KEY);
-        this._storageRemove(this._TOKEN_KEY);
-        this._storageRemove(this._EXPIRY_KEY);
+        this._authMode = 'browser';
+        this._scrubLegacyStoredTokens();
         this._storageRemove(this._CONNECTED_KEY);
+        this._storageRemove(this._AUTH_MODE_KEY);
         this._setStatus({
-          state: data && data.expired ? 'failed' : 'disconnected',
+          state: data && (data.expired || data.revoked) ? 'failed' : 'disconnected',
           lastError: (data && data.error) || null
         });
         return false;
@@ -506,9 +514,7 @@ Logit.Drive = {
       this._accessToken = data.access_token;
       this._expiresAt = data.expires_at || Date.now() + Number(data.expires_in || 3600) * 1000;
       this._authMode = 'edge';
-      this._sessionSet(this._TOKEN_KEY, this._accessToken);
-      this._storageSet(this._TOKEN_KEY, this._accessToken);
-      this._storageSet(this._EXPIRY_KEY, String(this._expiresAt));
+      this._scrubLegacyStoredTokens();
       this._storageSet(this._AUTH_MODE_KEY, 'edge');
       this._storageSet(this._CONNECTED_KEY, 'true');
       if (data.email) this._storageSet(this._USER_EMAIL_KEY, data.email);
@@ -522,10 +528,15 @@ Logit.Drive = {
       return true;
     } catch (err) {
       if (err && err.status === 401) {
-        this.clearToken();
+        this._accessToken = null;
+        this._expiresAt = 0;
+        this._authMode = 'browser';
+        this._scrubLegacyStoredTokens();
+        this._storageRemove(this._CONNECTED_KEY);
+        this._storageRemove(this._AUTH_MODE_KEY);
         this._setStatus({
           state: 'failed',
-          lastError: err.message || 'Google Drive authorization expired. Please reconnect.'
+          lastError: err.message || 'Google Drive authorization expired or revoked. Please reconnect.'
         });
       }
       return false;
@@ -629,9 +640,7 @@ Logit.Drive = {
     this._accessToken = null;
     this._expiresAt = 0;
     this._authMode = 'browser';
-    this._sessionRemove(this._TOKEN_KEY);
-    this._storageRemove(this._TOKEN_KEY);
-    this._storageRemove(this._EXPIRY_KEY);
+    this._scrubLegacyStoredTokens();
     this._storageRemove(this._AUTH_MODE_KEY);
     this._storageRemove(this._CONNECTED_KEY);
     this._storageRemove(this._FOLDER_KEY);
@@ -746,9 +755,11 @@ Logit.Drive = {
 
         // Safeguard 2: Never overwrite a populated backup with an empty library
         if (movies.length === 0 && existingFile) {
+          var existingChecked = false;
           try {
             var rawExisting = await self._downloadFileContent(existingFile.id);
             var parsedExisting = JSON.parse(rawExisting);
+            existingChecked = true;
             if (parsedExisting && Array.isArray(parsedExisting.movies) && parsedExisting.movies.length > 0) {
               console.warn('[Drive] Attempted to overwrite populated backup with 0 movies. Aborted.');
               var abortMsg = 'Backup aborted: current library is empty but existing backup contains ' + parsedExisting.movies.length + ' movies. Refusing to overwrite.';
@@ -756,7 +767,10 @@ Logit.Drive = {
               return { success: false, message: abortMsg };
             }
           } catch (checkErr) {
-            console.warn('[Drive] Could not check existing backup content:', checkErr);
+            console.warn('[Drive] Could not verify existing backup content before empty backup:', checkErr);
+          }
+          if (!existingChecked) {
+            throw new Error('Backup aborted: local library is empty and existing backup could not be verified.');
           }
         }
 

@@ -92,7 +92,16 @@ serve(async (req) => {
   const admin = getServiceAdmin();
 
   if (refreshToken) {
-    const { ciphertext, iv } = await encryptSecret(refreshToken, encryptionKey);
+    let ciphertext: string;
+    let iv: string;
+    try {
+      const encrypted = await encryptSecret(refreshToken, encryptionKey);
+      ciphertext = encrypted.ciphertext;
+      iv = encrypted.iv;
+    } catch {
+      return jsonResponse({ error: 'Failed to encrypt Drive credentials' }, 500);
+    }
+
     const { error: dbErr } = await admin.from('user_drive_tokens').upsert(
       {
         user_id: user.id,
