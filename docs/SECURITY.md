@@ -16,21 +16,13 @@ ALTER TABLE users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE pending_movies ENABLE ROW LEVEL SECURITY;
 ```
 
-### Profile & Email Privacy (Remediation of F-02)
-- **Previous Vulnerability**: The `users` table previously had a policy `ON users FOR SELECT USING (true)` to allow username login lookups. This allowed anyone to query all users and view registered email addresses, user IDs, and creation dates.
+### Profile & Email Privacy (Hardened Architecture)
+- **Previous Vulnerability**: Earlier iterations allowed public profile reading or a public `get_email_for_username()` RPC that returned user email addresses to anonymous callers.
 - **Hardened Architecture**:
-  - The `users` table SELECT policy is now restricted strictly to `auth.uid() = id`.
-  - To support sign-in via username without exposing the user table, a narrowly scoped `SECURITY DEFINER` function was created:
-    ```sql
-    CREATE OR REPLACE FUNCTION get_email_for_username(lookup_username text)
-    RETURNS text
-    LANGUAGE plpgsql
-    SECURITY DEFINER
-    SET search_path = public
-    ...
-    ```
-  - This function takes a single username, validates input length (1–60 chars), queries for an exact match where `deleted_at IS NULL`, and returns only that user's email address for authentication. Bulk enumeration or dumping is impossible.
-  - Similarly, `check_username_available(check_username text)` safely returns a boolean without returning any profile rows.
+  - The `users` table SELECT policy is restricted strictly to `auth.uid() = id`.
+  - Any public `get_email_for_username()` RPC is explicitly revoked and dropped so anonymous or cross-user callers can never query account emails.
+  - **Server-Side Username Sign-In (`username-signin` Edge Function)**: Username sign-in submits `{ username, password }` to the `username-signin` Supabase Edge Function, which resolves the normalized username using `service_role`, verifies credentials server-side via Supabase Auth, returns a uniform `401 Invalid login credentials` on any mismatch, and returns an active session only after password verification succeeds.
+  - **Username Availability (`check_username_available(check_username text)`)**: Runs with `SECURITY DEFINER SET search_path = public, pg_temp`, `REVOKE ALL FROM PUBLIC`, and returns strictly a boolean without exposing email addresses or user IDs.
 
 ---
 
@@ -60,11 +52,11 @@ ALTER TABLE pending_movies ENABLE ROW LEVEL SECURITY;
   `drive.file` only grants Log!t permission to view and manage files that Log!t itself created or that the user specifically opened with Log!t. Log!t cannot view or alter other personal files or documents in the user's Drive.
 
 ### Token Management & Disconnect
-- Tokens are held in memory during the session and mirrored to `sessionStorage` (with fallback to `localStorage` for auto-backup persistence).
+- Short-lived Google access tokens are kept **strictly in JS memory** — never persisted in `localStorage` or `sessionStorage`.
+- Long-lived Google OAuth refresh tokens are stored exclusively server-side in `user_drive_tokens` encrypted with AES-256-GCM by Supabase Edge Functions (`google-drive-auth`, `google-drive-token`, `google-drive-disconnect`), protected by RLS `USING (false)` denying all direct client table access.
+- Auto-backups run automatically after library/settings edits while Log!t is open, and reopening Log!t restores authorization automatically via `google-drive-token` when connected. (Browser-based syncing does not run when the browser is completely closed.)
 - When a user signs out of Log!t or disconnects Drive:
-  - `Logit.Drive.signOut()` invokes `google.accounts.oauth2.revoke(token)` to invalidate the grant on Google's servers.
-  - Purges all cached tokens, folder IDs, and user profile information from local and session storage.
-  - Prevents cross-account token reuse when multiple users share a device.
+  - `Logit.Drive.signOut()` invokes `google-drive-disconnect` to revoke the refresh token with Google and delete the user's server-side row, revokes any in-memory access token via GIS, and clears in-memory state + non-secret UI metadata.
 
 ---
 

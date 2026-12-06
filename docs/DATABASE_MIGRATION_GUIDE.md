@@ -4,114 +4,110 @@ This guide provides authoritative instructions for applying PostgreSQL schema mi
 
 ---
 
-## 1. Migration Overview & Execution Order
+## 1. Migration Overview & Exact Execution Order
 
-All database scripts in the `supabase/` directory are written to be **100% idempotent**. They can be safely executed repeatedly on a new database or an existing production database without data loss, duplicate constraint errors, or syntax errors.
+All database scripts in `supabase/` are idempotent and pre-check preconditions before altering constraints or indexes.
 
-### Execution Order:
+### Fresh Supabase Project (New Deployment)
+1. Run [`supabase/schema.sql`](../supabase/schema.sql) in the Supabase SQL Editor.
+   This creates all 5 tables (`users`, `movies`, `settings`, `pending_movies`, `user_drive_tokens`), constraints, unique indexes, hardened RLS policies, and the boolean-only `check_username_available()` RPC.
 
-| Step | Script File | Description | Target Environment |
-|---|---|---|---|
-| **Step 1** | [`supabase/schema.sql`](file:///C:/Users/User/logit/supabase/schema.sql) | Complete schema, tables, constraints, indexes, RLS, & RPCs | **Fresh Installs** |
-| **Step 1 (Alternative)** | [`supabase/migrations.sql`](file:///C:/Users/User/logit/supabase/migrations.sql) | Idempotent table constraints, missing columns, & indexes | **Existing Upgrades** |
-| **Step 2** | [`supabase/rls-setup.sql`](file:///C:/Users/User/logit/supabase/rls-setup.sql) | Row Level Security policies & secure authentication RPCs | **All Upgrades** |
-| **Step 3** | `supabase/username-uniqueness-migration.sql` | Safe pre-flight duplicate check + `lower(trim(username))` unique index | **Existing Upgrades** |
-| **Step 4** | `supabase/drive-tokens-migration.sql` | Server-only `user_drive_tokens` table for encrypted OAuth refresh tokens | **Google Drive Persistence** |
+### Existing Production Database Upgrade (Strict Execution Order)
 
----
+> [!IMPORTANT]
+> Run [`supabase/username-uniqueness-migration.sql`](../supabase/username-uniqueness-migration.sql) **BEFORE** [`supabase/migrations.sql`](../supabase/migrations.sql) so duplicate usernames are detected cleanly before any username constraint/index changes occur. `migrations.sql` intentionally does NOT touch `public.users` username indexes.
 
-## 2. Step-by-Step Deployment Instructions
-
-### Method A: Fresh Supabase Project (New Deployment)
-
-1. Log into your [Supabase Dashboard](https://supabase.com/dashboard).
-2. Select your project and navigate to the **SQL Editor** in the left sidebar.
-3. Open [`supabase/schema.sql`](file:///C:/Users/User/logit/supabase/schema.sql) in your code editor, copy the entire contents, paste it into the Supabase SQL Editor, and click **Run**.
-4. Confirm all statements completed successfully. All 4 tables (`users`, `movies`, `settings`, `pending_movies`), RLS policies, performance indexes, and helper functions are now active.
+| Step | Script File | Purpose |
+|---|---|---|
+| **Step 1** | [`supabase/username-uniqueness-migration.sql`](../supabase/username-uniqueness-migration.sql) | Pre-flight duplicate & length check -> normalize usernames -> create `idx_users_username_ci_unique` BEFORE dropping `idx_users_username` -> revoke & drop `get_email_for_username()` -> harden `check_username_available()` |
+| **Step 2** | [`supabase/migrations.sql`](../supabase/migrations.sql) | Movies/settings constraints, table/column guards, performance indexes, and `pending_movies` table |
+| **Step 3** | [`supabase/rls-setup.sql`](../supabase/rls-setup.sql) | Hardened RLS policies across all tables (`auth.uid()` ownership + client denial on `user_drive_tokens`), revoke/drop `get_email_for_username()`, boolean-only `check_username_available()` |
+| **Step 4** | [`supabase/drive-tokens-migration.sql`](../supabase/drive-tokens-migration.sql) | Server-only `user_drive_tokens` table for AES-256-GCM encrypted Google OAuth refresh tokens |
 
 ---
 
-### Method B: Existing Database Upgrade (Production Hardening)
+## 2. Handling Duplicate Usernames Safely (Existing Databases)
 
-If you already have a running Log!t database with existing user movies:
+If `supabase/username-uniqueness-migration.sql` aborts with:
+> `Migration aborted: existing case-insensitive duplicate usernames detected: ...`
 
-#### 1. Apply Constraints & Performance Indexes
-Open [`supabase/migrations.sql`](file:///C:/Users/User/logit/supabase/migrations.sql), paste into Supabase SQL Editor, and click **Run**.
-- **What this does:**
-  - Adds performance indexes for `user_id`, `updated_at`, `tmdb_id`, and `username`.
-  - Safely enforces `id NOT NULL`, `user_id NOT NULL`, and `t NOT NULL` on `movies`.
-  - Idempotently adds PostgreSQL CHECK constraints (`chk_rating_range`, `chk_runtime_positive`, `chk_year_range`) using catalog verification (`IF NOT EXISTS (SELECT 1 FROM pg_constraint ...)`).
-  - Creates the `pending_movies` table if it was not already present.
-
-#### 2. Apply Hardened Row Level Security & RPCs
-Open [`supabase/rls-setup.sql`](file:///C:/Users/User/logit/supabase/rls-setup.sql), paste into Supabase SQL Editor, and click **Run**.
-- **What this does:**
-  - Drops the insecure `USING (true)` profile SELECT policy.
-  - Enforces `auth.uid() = id` on `users` table so users can **only** read and edit their own account row.
-  - Enforces strict tenant isolation on `movies`, `settings`, and `pending_movies`.
-  - Installs `get_email_for_username(lookup_username text)` and `check_username_available(check_username text)` with `SECURITY DEFINER` and search_path isolation.
+1. **Inspect conflicting accounts without modifying user data:**
+   ```sql
+   SELECT id, email, username, created_at
+   FROM public.users
+   WHERE lower(trim(username)) IN (
+     SELECT lower(trim(username))
+     FROM public.users
+     WHERE username IS NOT NULL AND trim(username) <> ''
+     GROUP BY lower(trim(username))
+     HAVING count(*) > 1
+   )
+   ORDER BY lower(trim(username)), created_at ASC;
+   ```
+2. **Resolve conflicts non-destructively:** Keep the oldest/primary account's username and rename only the conflicting secondary account(s) to a distinct lowercase trimmed value in both `public.users` and Supabase Auth `user_metadata` (never delete user accounts or movies):
+   ```sql
+   UPDATE public.users
+   SET username = '<new-unique-lowercase-username>'
+   WHERE id = '<conflicting-user-uuid>';
+   ```
+3. **Re-run `supabase/username-uniqueness-migration.sql`** once zero conflicts remain.
 
 ---
 
-## 3. Detailed Idempotency Architecture
+## 3. SQL Verification Queries
 
-PostgreSQL does not natively support `ALTER TABLE ... ADD CONSTRAINT IF NOT EXISTS`. To guarantee safe, repeatable migrations without errors:
+Run these in the Supabase SQL Editor after completing the migration steps:
 
 ```sql
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_rating_range') THEN
-    ALTER TABLE movies
-      ADD CONSTRAINT chk_rating_range
-      CHECK (r IS NULL OR (r ~ '^[0-9]+(\.[0-9]+)?$' AND CAST(r AS numeric) >= 0.5 AND CAST(r AS numeric) <= 5.0));
-  END IF;
-END $$;
-```
+-- 1. Verify RLS is enabled on all 5 tables (all must show rowsecurity = true)
+SELECT tablename, rowsecurity
+FROM pg_tables
+WHERE schemaname = 'public'
+  AND tablename IN ('movies', 'settings', 'users', 'pending_movies', 'user_drive_tokens');
 
-Similarly, all policies drop any legacy identically named policies before recreating them:
-```sql
-DROP POLICY IF EXISTS "Users can view own movies" ON movies;
-CREATE POLICY "Users can view own movies"
-  ON movies FOR SELECT
-  USING (auth.uid() = user_id);
-```
+-- 2. Verify case-insensitive username unique index replaced legacy index
+SELECT indexname, indexdef
+FROM pg_indexes
+WHERE schemaname = 'public' AND tablename = 'users';
+-- Expected: idx_users_username_ci_unique ON public.users (lower(trim(username)))
 
----
+-- 3. Verify check constraints exist
+SELECT conname, contype
+FROM pg_constraint
+WHERE conname IN (
+  'chk_rating_range',
+  'chk_runtime_positive',
+  'chk_year_range',
+  'chk_pending_status',
+  'chk_users_username_length'
+);
 
-## 4. Verification Queries
+-- 4. Verify get_email_for_username is REMOVED (must return 0 rows)
+SELECT proname
+FROM pg_proc p
+JOIN pg_namespace n ON n.oid = p.pronamespace
+WHERE n.nspname = 'public' AND proname = 'get_email_for_username';
 
-After executing the scripts, paste and run these verification queries in the Supabase SQL Editor:
-
-```sql
--- 1. Verify RLS is enabled on all tables
-SELECT tablename, rowsecurity 
-FROM pg_tables 
-WHERE schemaname = 'public' 
-  AND tablename IN ('movies', 'settings', 'users', 'pending_movies');
--- Result: All 4 tables must show rowsecurity = true
-
--- 2. Verify check constraints exist
-SELECT conname, contype 
-FROM pg_constraint 
-WHERE conname IN ('chk_rating_range', 'chk_runtime_positive', 'chk_year_range', 'chk_pending_status');
--- Result: 4 check constraints returned
-
--- 3. Verify RPC helper functions exist and are executable
-SELECT proname, prosecdef 
-FROM pg_proc 
-WHERE proname IN ('get_email_for_username', 'check_username_available');
--- Result: Both functions returned with prosecdef = true (SECURITY DEFINER)
+-- 5. Verify check_username_available returns boolean with safe search_path & SECURITY DEFINER
+SELECT p.proname, p.prosecdef, pg_get_function_result(p.oid) AS return_type, p.proconfig
+FROM pg_proc p
+JOIN pg_namespace n ON n.oid = p.pronamespace
+WHERE n.nspname = 'public' AND p.proname = 'check_username_available';
 ```
 
 ---
 
-## 5. Rollback Procedures
+## 4. Safe Rollback Guidance
 
-If an emergency rollback of RLS policies is required:
+Only roll back individual constraints or indexes if needed during maintenance — **never** re-enable `USING (true)` on `public.users` or recreate a public email-returning RPC:
 
 ```sql
--- Revert users table to open profile select (legacy state)
-DROP POLICY IF EXISTS "Users can view own profile" ON users;
-CREATE POLICY "Users can view profiles" ON users FOR SELECT USING (true);
+-- Roll back username length constraint or CI unique index (non-destructive to rows)
+ALTER TABLE public.users DROP CONSTRAINT IF EXISTS chk_users_username_length;
+DROP INDEX IF EXISTS idx_users_username_ci_unique;
+
+-- Re-create legacy exact-match index if temporarily required
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username
+  ON public.users (username)
+  WHERE username IS NOT NULL AND trim(username) <> '';
 ```
-*(Note: Reverting will re-expose user emails to client-side enumeration and should only be done temporarily for diagnostic purposes).*

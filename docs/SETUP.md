@@ -39,8 +39,8 @@
    - Add `https://suz41.github.io` (and `http://127.0.0.1:3000` / `http://localhost:3000` for local dev) under **Authorized JavaScript origins**.
    - Add `postmessage` (or your GIS popup origin) under **Authorized redirect URIs** for the OAuth Authorization Code popup flow.
    - Copy your **Client ID** and **Client Secret**.
-4. For persistent automatic reconnection & server-side token refresh:
-   - Run `supabase/drive-tokens-migration.sql` in the Supabase SQL Editor.
+4. For persistent automatic reconnection, server-side token refresh, and server-side username login:
+   - Run `supabase/username-uniqueness-migration.sql` and `supabase/drive-tokens-migration.sql` in the Supabase SQL Editor (see `docs/DATABASE_MIGRATION_GUIDE.md` for full order).
    - Set Supabase Edge Function secrets:
      ```bash
      supabase secrets set \
@@ -48,13 +48,17 @@
        GOOGLE_CLIENT_SECRET="<your-google-oauth-client-secret>" \
        DRIVE_TOKEN_ENCRYPTION_KEY="<32+-char-random-encryption-secret>"
      ```
-   - Deploy the Edge Functions:
+   - Deploy all Edge Functions:
      ```bash
+     supabase functions deploy username-signin
      supabase functions deploy google-drive-auth
      supabase functions deploy google-drive-token
      supabase functions deploy google-drive-disconnect
      ```
-   - Without Edge Functions deployed, Drive falls back to temporary browser-only OAuth tokens (~1 hour lifetime) and prompts for reconnection when expired.
+   - **How Drive Sync Works:**
+     - Google access tokens are kept **strictly in JS memory** (never written to `localStorage` or `sessionStorage`), while Google OAuth refresh tokens are stored exclusively server-side encrypted with AES-256-GCM.
+     - Automatic backups trigger after library additions, edits, deletions, imports, and profile/settings updates **while Log!t is open**. When you reopen Log!t, server-side Edge Function authorization is restored automatically without re-prompting. Browser-based syncing cannot run continuously when the browser/app is completely closed.
+     - Without Edge Functions deployed, Drive falls back safely to in-memory browser OAuth tokens for the active tab/session and prompts to reconnect when expired or reloaded; similarly, `username-signin` requires the deployed Edge Function (users can always sign in directly with email).
 
 ## Note for Indian Users
 

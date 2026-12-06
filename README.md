@@ -48,7 +48,7 @@ The Pending Queue serves as the staging ground between quick mobile captures and
 
 ### Backup Resilience & Portability
 
-- **Google Drive Cloud Backups**: Automated and on-demand synchronization to Google Drive using scoped access (`drive.file`).
+- **Google Drive Cloud Backups**: In-app automatic and on-demand synchronization to Google Drive using scoped access (`drive.file`), in-memory-only access tokens, and AES-256-GCM encrypted server-side refresh tokens via Supabase Edge Functions so authorization restores when you reopen Log!t. *(Browser-based syncing runs while Log!t is open and does not execute when the browser is closed.)*
 - **Zero-Byte Overwrite Protection**: Backup routines abort immediately on database error and strictly refuse to overwrite populated remote backups with empty libraries.
 - **Version 2 Backup Schema**: Backs up both movie records and user configuration (favorite genres, theme preferences, and custom avatars).
 - **Format Flexibility**: Export or import your entire catalogue using a canonical 7-column CSV/TXT format (with legacy 5-column backwards compatibility) or full-fidelity uncompressed JSON.
