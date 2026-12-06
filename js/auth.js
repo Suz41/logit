@@ -204,6 +204,7 @@ Logit.Auth = {
   },
 
   setMessage(msg) {
+    if (typeof document === 'undefined') return;
     var el = document.getElementById('authMessage');
     if (el) el.textContent = msg;
   },
