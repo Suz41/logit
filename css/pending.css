@@ -427,6 +427,11 @@
   font-weight: 600;
 }
 
+.metaItemChip.ratingChip.unrated {
+  color: var(--muted, #8e8e93);
+  font-weight: 500;
+}
+
 .metaItemChip.rewatchChip {
   color: var(--pink);
 }

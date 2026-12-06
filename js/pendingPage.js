@@ -391,7 +391,10 @@ Logit.PendingPage = {
         try {
           const isRewatch = Boolean(item.is_rewatch || Logit.Utils.isRewatch(item));
           const watchDate = item.watch_date || new Date().toISOString().slice(0, 10);
-          const rating = item.rating || '5';
+          const rating =
+            item.rating !== undefined && item.rating !== null && item.rating !== '' && Number(item.rating) >= 0.5
+              ? String(item.rating)
+              : null;
 
           const loggedMovie = await Logit.Pending.completePending(
             item.id,
@@ -410,7 +413,14 @@ Logit.PendingPage = {
           loggedCount++;
         } catch (err) {
           console.error('Failed bulk logging item:', item, err);
-          failedCount++;
+          if (err && err.movieSaved && err.movie) {
+            this.state.libraryMovies.unshift(err.movie);
+            this.state.pending = this.state.pending.filter((x) => x.id !== item.id);
+            this.state.selectedIds.delete(item.id);
+            loggedCount++;
+          } else {
+            failedCount++;
+          }
         }
       }
     } finally {
@@ -521,10 +531,12 @@ Logit.PendingPage = {
       const releaseLabel = releaseDate || releaseYear;
       const isMatched = item.status === 'matched' || !!item.tmdb_id;
 
-      // Rating chip
-      const ratingBadge = item.rating
+      // Rating chip (explicitly render No Rating for unrated items)
+      const hasCardRating =
+        item.rating !== undefined && item.rating !== null && item.rating !== '' && Number(item.rating) >= 0.5;
+      const ratingBadge = hasCardRating
         ? `<span class="metaItemChip ratingChip">★ ${parseFloat(item.rating).toFixed(1)}</span>`
-        : '';
+        : `<span class="metaItemChip ratingChip unrated">No Rating</span>`;
 
       // Watch Date chip
       let dateText = item.watch_date || '';
@@ -667,10 +679,12 @@ Logit.PendingPage = {
     sheet.setAttribute('aria-label', 'Confirm & Log Movie');
 
     let ratesHtml = '';
-    const initialRating = item.rating ? String(parseFloat(item.rating).toFixed(1)) : '5.0';
+    const hasInitialRating =
+      item.rating !== undefined && item.rating !== null && item.rating !== '' && Number(item.rating) >= 0.5;
+    const initialRating = hasInitialRating ? String(parseFloat(item.rating).toFixed(1)) : null;
 
     Logit.RATINGS.forEach((v) => {
-      const isSelected = String(parseFloat(v).toFixed(1)) === initialRating;
+      const isSelected = initialRating !== null && String(parseFloat(v).toFixed(1)) === initialRating;
       ratesHtml += `<button class="${isSelected ? 'active' : ''}" aria-label="Rate ${v} stars">${v}</button>`;
     });
 
@@ -685,6 +699,7 @@ Logit.PendingPage = {
         
         <div style="width:100%; display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
           <label style="font-size:12px;color:var(--muted);text-transform:uppercase;font-weight:600;">Rating</label>
+          <span id="pendingLogRatingStatus" style="font-size:12px;color:var(--muted);font-weight:600;">${hasInitialRating ? '★ ' + parseFloat(item.rating).toFixed(1) : 'No Rating'}</span>
         </div>
         <div class="rates">
           ${ratesHtml}
@@ -709,14 +724,22 @@ Logit.PendingPage = {
 
     document.body.append(sheet);
 
-    let selectedRating = item.rating || '5';
+    let selectedRating = hasInitialRating ? String(item.rating) : null;
     const confirmBtn = sheet.querySelector('#confirmLogBtn');
+    const ratingStatusEl = sheet.querySelector('#pendingLogRatingStatus');
 
     sheet.querySelectorAll('.rates button').forEach((btn) => {
       btn.onclick = () => {
+        const wasActive = btn.classList.contains('active');
         sheet.querySelectorAll('.rates button').forEach((b) => b.classList.remove('active'));
-        btn.classList.add('active');
-        selectedRating = btn.textContent;
+        if (wasActive) {
+          selectedRating = null;
+          if (ratingStatusEl) ratingStatusEl.textContent = 'No Rating';
+        } else {
+          btn.classList.add('active');
+          selectedRating = btn.textContent;
+          if (ratingStatusEl) ratingStatusEl.textContent = '★ ' + parseFloat(selectedRating).toFixed(1);
+        }
       };
     });
 
@@ -748,9 +771,17 @@ Logit.PendingPage = {
         self.render();
       } catch (saveErr) {
         console.error('Failed to log pending movie:', saveErr);
-        alert('Failed to log movie: ' + saveErr.message);
-        confirmBtn.disabled = false;
-        confirmBtn.textContent = 'Log to Library';
+        if (saveErr && saveErr.movieSaved && saveErr.movie) {
+          self.state.libraryMovies.unshift(saveErr.movie);
+          self.state.pending = self.state.pending.filter((x) => x.id !== item.id);
+          sheet.remove();
+          self.render();
+          self._showBulkBanner(saveErr.message, 'warn');
+        } else {
+          alert('Failed to log movie: ' + saveErr.message);
+          confirmBtn.disabled = false;
+          confirmBtn.textContent = 'Log to Library';
+        }
       }
     };
   },

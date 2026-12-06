@@ -51,7 +51,7 @@ Logit.Modals = {
       '<input type="checkbox" id="rewatchToggle">' +
       '<div class="toggle-track"></div>' +
       'Rewatch</label>' +
-      '<button class="sheetAdd" aria-label="Add movie to library">Add Movie</button>' +
+      '<button class="sheetAdd enabled" aria-label="Add movie to library">Add Movie (No Rating)</button>' +
       '</div>';
 
     document.body.append(sheet);
@@ -65,12 +65,18 @@ Logit.Modals = {
 
     sheet.querySelectorAll('.rates button').forEach(function (btn) {
       btn.onclick = function () {
+        var wasActive = btn.classList.contains('active');
         sheet.querySelectorAll('.rates button').forEach(function (b) {
           b.classList.remove('active');
         });
-        btn.classList.add('active');
-        rating = btn.textContent;
-        addBtn.classList.add('enabled');
+        if (wasActive) {
+          rating = null;
+          addBtn.textContent = 'Add Movie (No Rating)';
+        } else {
+          btn.classList.add('active');
+          rating = btn.textContent;
+          addBtn.textContent = 'Add Movie (★ ' + rating + ')';
+        }
       };
     });
 
@@ -82,7 +88,6 @@ Logit.Modals = {
     });
 
     addBtn.onclick = async function () {
-      if (!rating) return;
       addBtn.textContent = 'Adding...';
       addBtn.disabled = true;
 
@@ -98,7 +103,7 @@ Logit.Modals = {
           alert(
             'Failed to fetch movie details from TMDB. Please check your connection.'
           );
-          addBtn.textContent = 'Add Movie';
+          addBtn.textContent = rating ? 'Add Movie (★ ' + rating + ')' : 'Add Movie (No Rating)';
           addBtn.disabled = false;
           return;
         }
@@ -107,7 +112,7 @@ Logit.Modals = {
       } catch (e) {
         console.error('Failed to add movie:', e);
         alert('Failed to add movie. Please try again.');
-        addBtn.textContent = 'Add Movie';
+        addBtn.textContent = rating ? 'Add Movie (★ ' + rating + ')' : 'Add Movie (No Rating)';
         addBtn.disabled = false;
       }
     };
@@ -138,7 +143,8 @@ Logit.Modals = {
     posterEl.src = Logit.Utils.esc(Logit.Utils.img(movie.sp));
     posterEl.onerror = Logit.Modals._handleImgError;
     $('mTitle').textContent = movie.t || 'Unknown Title';
-    $('mRating').textContent = (movie.r || '0') + '/5';
+    $('mRating').textContent =
+      movie.r && Number(movie.r) > 0 ? movie.r + '/5' : 'No Rating';
     $('mYear').textContent = movie.yr || '';
     $('mRun').textContent = movie.rt ? movie.rt + 'm' : '';
     $('mGenre').textContent = movie.g || '';

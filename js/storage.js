@@ -1,4 +1,14 @@
-window.Logit = window.Logit || {};
+if (typeof window !== 'undefined') {
+  window.Logit = window.Logit || {};
+} else if (typeof global !== 'undefined') {
+  global.Logit = global.Logit || {};
+}
+var Logit =
+  typeof window !== 'undefined'
+    ? window.Logit
+    : typeof global !== 'undefined'
+      ? global.Logit
+      : {};
 
 /**
  * Storage layer — Supabase with robust range-based pagination and automated backup integration.
@@ -7,6 +17,22 @@ window.Logit = window.Logit || {};
 Logit.Storage = {
   _autoBackupTimer: null,
   _PAGE_SIZE: 1000,
+
+  /**
+   * Normalize a rating before persistence (null for unrated, '0.5'..'5' for rated).
+   * Required by PostgreSQL chk_rating_range which rejects '' and '0'.
+   * @param {string|number|null|undefined} rating
+   * @returns {string|null}
+   */
+  _normalizeRating(rating) {
+    if (Logit.MovieFactory && typeof Logit.MovieFactory.normalizeRating === 'function') {
+      return Logit.MovieFactory.normalizeRating(rating);
+    }
+    if (rating === null || rating === undefined || rating === '') return null;
+    var num = Number(rating);
+    if (isNaN(num) || num < 0.5 || num > 5) return null;
+    return String(Math.round(num * 2) / 2);
+  },
 
   /** @param {number} bytes @returns {{ val: string, unit: string }} */
   formatBytes(bytes) {
@@ -76,7 +102,8 @@ Logit.Storage = {
     var now = new Date().toISOString();
     var record = Object.assign({}, movie, {
       user_id: userId,
-      updated_at: now
+      updated_at: now,
+      r: this._normalizeRating(movie.r)
     });
 
     if (action === 'create') {
@@ -108,10 +135,12 @@ Logit.Storage = {
     if (!client || !userId) throw new Error('Not authenticated');
 
     var now = new Date().toISOString();
+    var self = this;
     var records = movies.map(function (movie) {
       var record = Object.assign({}, movie, {
         user_id: userId,
-        updated_at: now
+        updated_at: now,
+        r: self._normalizeRating(movie.r)
       });
       if (!record.id) record.id = Logit.MovieFactory ? Logit.MovieFactory.generateUUID() : ('m_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7));
       if (!record.created_at) record.created_at = now;
@@ -150,21 +179,27 @@ Logit.Storage = {
   },
 
   /**
+   * Public alias to schedule an automatic Google Drive backup (e.g. after settings/favorites changes).
+   */
+  scheduleAutoBackup() {
+    this._scheduleAutoBackup();
+  },
+
+  /**
    * Schedule auto-backup to Google Drive (debounced)
    */
   _scheduleAutoBackup() {
     if (this._autoBackupTimer) clearTimeout(this._autoBackupTimer);
     this._autoBackupTimer = setTimeout(async function () {
       if (Logit.Drive) {
-        if (!Logit.Drive.isAuthenticated() && localStorage.getItem('logit_drive_connected') === 'true') {
-          Logit.Drive.init();
-        }
-        if (Logit.Drive.isAuthenticated()) {
-          try {
+        try {
+          if (typeof Logit.Drive.triggerAutoBackup === 'function') {
+            await Logit.Drive.triggerAutoBackup();
+          } else if (Logit.Drive.isAuthenticated && Logit.Drive.isAuthenticated()) {
             await Logit.Drive.backup();
-          } catch (e) {
-            console.warn('[Drive] Background auto-backup failed:', e);
           }
+        } catch (e) {
+          console.warn('[Drive] Auto-backup while app is open failed:', e);
         }
       }
     }, 5000);
@@ -194,3 +229,7 @@ Logit.Storage = {
     }
   }
 };
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = Logit.Storage;
+}

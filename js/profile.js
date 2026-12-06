@@ -41,10 +41,17 @@ Logit.ProfilePage = {
       await this.loadFavoritesFromCloud();
       this.loadFavorites();
       this.updateStorageInfo();
-      // Initialize Google Drive for auto-backup
-      if (typeof google !== 'undefined' && google.accounts) {
+      // Initialize Google Drive for in-app auto-backup & live status updates
+      if (Logit.Drive) {
         Logit.Drive.init();
-        this.refreshBackupTimeFromDrive();
+        if (typeof Logit.Drive.ensureValidToken === 'function') {
+          var driveProfile = this;
+          Logit.Drive.ensureValidToken().then(function (ok) {
+            if (ok) driveProfile.refreshBackupTimeFromDrive();
+          }).catch(function () {});
+        } else if (Logit.Drive.isAuthenticated()) {
+          this.refreshBackupTimeFromDrive();
+        }
       }
       this.showLastBackup();
     } catch (e) {
@@ -326,8 +333,7 @@ Logit.ProfilePage = {
         'https://api.tmdb.org/3/search/movie?api_key=' +
           API +
           '&query=' +
-          encodeURIComponent(query),
-        { signal: this._favSearchController.signal }
+          encodeURIComponent(query)
       );
       if (!data || !data.results) return;
       var self = this;
@@ -339,9 +345,9 @@ Logit.ProfilePage = {
         item.dataset.title = m.title;
         item.dataset.poster = m.poster_path || '';
         var poster = m.poster_path
-          ? '<img src="' + Logit.Utils.img(m.poster_path, 'w185') + '" onerror="Logit.Utils.handleImgError(this)" ' +
-            m.poster_path +
-            '" alt="' +
+          ? '<img src="' +
+            Logit.Utils.esc(Logit.Utils.img(m.poster_path, 'w185')) +
+            '" onerror="Logit.Utils.handleImgError(this)" alt="' +
             Logit.Utils.esc(m.title) +
             '">'
           : '';
@@ -439,6 +445,9 @@ Logit.ProfilePage = {
         },
         { onConflict: 'user_id' }
       );
+      if (Logit.Storage && typeof Logit.Storage.scheduleAutoBackup === 'function') {
+        Logit.Storage.scheduleAutoBackup();
+      }
     } catch (e) {
       console.error('Failed to sync favorites:', e);
     }
@@ -483,7 +492,11 @@ Logit.ProfilePage = {
         },
         { onConflict: 'user_id' }
       );
-      if (error) console.warn('Avatar sync error:', error.message);
+      if (error) {
+        console.warn('Avatar sync error:', error.message);
+      } else if (Logit.Storage && typeof Logit.Storage.scheduleAutoBackup === 'function') {
+        Logit.Storage.scheduleAutoBackup();
+      }
     } catch (e) {
       console.warn('Avatar sync failed:', e);
     }
@@ -502,6 +515,9 @@ Logit.ProfilePage = {
         },
         { onConflict: 'user_id' }
       );
+      if (Logit.Storage && typeof Logit.Storage.scheduleAutoBackup === 'function') {
+        Logit.Storage.scheduleAutoBackup();
+      }
     } catch (e) {}
   },
 
@@ -564,30 +580,73 @@ Logit.ProfilePage = {
 
     if ($('editUsernameBtn'))
       $('editUsernameBtn').addEventListener('click', async function () {
-        var current = ($('profileName') || {}).textContent;
-        var newName = prompt('Enter new username:', current);
-        if (!newName || newName === current) return;
+        var currentRaw = ($('profileName') || {}).textContent || '';
+        var currentNorm = Logit.Auth && Logit.Auth.normalizeUsername
+          ? Logit.Auth.normalizeUsername(currentRaw)
+          : currentRaw.trim().toLowerCase();
+        var inputName = prompt('Enter new username:', currentNorm);
+        if (inputName === null) return;
+
+        var check = Logit.Auth && Logit.Auth.validateUsername
+          ? Logit.Auth.validateUsername(inputName)
+          : { valid: inputName.trim().length >= 2 && inputName.trim().length <= 60, normalized: inputName.trim().toLowerCase(), error: 'Invalid username' };
+
+        if (!check.valid) {
+          alert(check.error);
+          return;
+        }
+
+        var newName = check.normalized;
+        if (newName === currentNorm) return;
+
         var client = Logit.Supabase.getClient();
         if (client && self._user) {
-          var { error } = await client.auth.updateUser({
-            data: { username: newName }
-          });
-          if (error) {
-            alert(error.message);
-            return;
-          }
-          await client
+          // 1. Pre-check availability via SECURITY DEFINER RPC
+          try {
+            var { data: isAvailable, error: rpcErr } = await client.rpc('check_username_available', {
+              check_username: newName
+            });
+            if (!rpcErr && isAvailable === false) {
+              alert('Username "' + newName + '" is already taken.');
+              return;
+            }
+          } catch (_) {}
+
+          // 2. Commit to users table FIRST so DB unique index is authoritative on concurrent claims
+          var { error: dbErr } = await client
             .from('users')
             .upsert(
               { id: self._user.id, email: self._user.email, username: newName },
               { onConflict: 'id' }
             );
+          if (dbErr) {
+            if (Logit.Auth && Logit.Auth.isUniqueUsernameViolation && Logit.Auth.isUniqueUsernameViolation(dbErr)) {
+              alert('Username "' + newName + '" is already taken.');
+            } else {
+              alert('Failed to update username: ' + dbErr.message);
+            }
+            return;
+          }
+
+          // 3. Sync auth user_metadata after DB claim succeeds
+          var { error: authErr } = await client.auth.updateUser({
+            data: { username: newName }
+          });
+          if (authErr) {
+            alert('Username saved, but profile metadata sync failed: ' + authErr.message);
+          } else if (self._user.user_metadata) {
+            self._user.user_metadata.username = newName;
+          }
         }
         if ($('profileName')) $('profileName').textContent = newName;
+        var avatarEl = $('profileAvatar');
+        if (avatarEl && !avatarEl.querySelector('img')) {
+          avatarEl.textContent = newName[0].toUpperCase();
+        }
       });
 
     // Google Drive Backup/Restore & Status Management
-    async function updateDriveStatusUI() {
+    async function updateDriveStatusUI(statusSnapshot) {
       var badge = $('driveStatusBadge');
       var statusText = $('driveStatusText');
       var emailEl = $('driveAccountEmail');
@@ -596,11 +655,31 @@ Logit.ProfilePage = {
 
       if (!badge || !emailEl || !connectBtn) return;
 
-      Logit.Drive.init();
+      var status = statusSnapshot || (Logit.Drive && typeof Logit.Drive.getStatus === 'function' ? Logit.Drive.getStatus() : null);
+      var state = status ? status.state : 'disconnected';
+      var isLinked = Logit.Drive && (typeof Logit.Drive.isConnected === 'function' ? Logit.Drive.isConnected() : Logit.Drive.isAuthenticated());
 
-      if (Logit.Drive.isAuthenticated()) {
-        var savedEmail = localStorage.getItem('logit_drive_user_email');
-        var savedName = localStorage.getItem('logit_drive_user_name');
+      if (state === 'syncing') {
+        badge.className = 'driveStatusBadge syncing';
+        if (statusText) statusText.textContent = 'Syncing...';
+        connectBtn.textContent = 'Disconnect';
+        connectBtn.className = 'driveConnectBtn connected';
+        return;
+      }
+
+      if (state === 'failed') {
+        badge.className = 'driveStatusBadge failed';
+        if (statusText) statusText.textContent = 'Failed';
+        emailEl.textContent = (status && status.lastError) || 'Sync failed — reconnect or retry';
+        connectBtn.textContent = isLinked ? 'Disconnect' : 'Reconnect';
+        connectBtn.className = isLinked ? 'driveConnectBtn connected' : 'driveConnectBtn';
+        self.showLastBackup();
+        return;
+      }
+
+      if (isLinked || state === 'connected') {
+        var savedEmail = (status && status.email) || localStorage.getItem('logit_drive_user_email');
+        var savedName = (status && status.name) || localStorage.getItem('logit_drive_user_name');
 
         if (savedEmail) {
           emailEl.textContent = savedEmail;
@@ -613,14 +692,17 @@ Logit.ProfilePage = {
         if (statusText) statusText.textContent = 'Connected';
         connectBtn.textContent = 'Disconnect';
         connectBtn.className = 'driveConnectBtn connected';
+        self.showLastBackup();
 
-        try {
-          var info = await Logit.Drive.getUserInfo();
-          if (info && info.email) {
-            emailEl.textContent = info.email;
-            if (info.name && nameEl) nameEl.textContent = info.name;
-          }
-        } catch (e) {}
+        if (!savedEmail && Logit.Drive.isAuthenticated()) {
+          try {
+            var info = await Logit.Drive.getUserInfo();
+            if (info && info.email) {
+              emailEl.textContent = info.email;
+              if (info.name && nameEl) nameEl.textContent = info.name;
+            }
+          } catch (e) {}
+        }
       } else {
         badge.className = 'driveStatusBadge disconnected';
         if (statusText) statusText.textContent = 'Not Connected';
@@ -631,13 +713,20 @@ Logit.ProfilePage = {
       }
     }
 
-    updateDriveStatusUI();
+    if (Logit.Drive && typeof Logit.Drive.onStatusChange === 'function') {
+      Logit.Drive.onStatusChange(function (st) {
+        updateDriveStatusUI(st);
+      });
+    } else {
+      updateDriveStatusUI();
+    }
 
     if ($('driveConnectBtn'))
       $('driveConnectBtn').addEventListener('click', async function () {
-        if (Logit.Drive.isAuthenticated()) {
+        var isLinked = Logit.Drive && (typeof Logit.Drive.isConnected === 'function' ? Logit.Drive.isConnected() : Logit.Drive.isAuthenticated());
+        if (isLinked) {
           if (confirm('Disconnect Google Drive account?')) {
-            Logit.Drive.signOut();
+            await Logit.Drive.signOut();
             await updateDriveStatusUI();
           }
         } else {
@@ -771,7 +860,8 @@ Logit.ProfilePage = {
         var text = ($('importText') || {}).value;
         if (!text || !text.trim()) return;
         var API = Logit.Config.getApiKey();
-        var movies = await Logit.Storage.loadMovies();
+        var loadRes = await Logit.Storage.loadMovies();
+        var movies = (loadRes && Array.isArray(loadRes.movies)) ? loadRes.movies : [];
         var statusEl = $('importStatus');
         var btn = $('importStartBtn');
 
@@ -814,9 +904,13 @@ Logit.ProfilePage = {
                     failed++;
                     continue;
                   }
+                  var slimRating =
+                    entry.r !== undefined && entry.r !== null && entry.r !== '' && Number(entry.r) > 0
+                      ? entry.r
+                      : null;
                   var newMovie = Logit.MovieFactory.fromTMDB(
                     detail,
-                    entry.r || 3,
+                    slimRating,
                     entry.w || '1st Watch',
                     entry.d || Logit.Import.normalizeDate(null)
                   );
@@ -951,7 +1045,9 @@ Logit.ProfilePage = {
               : Logit.Movies.watchType(movies, detail2.title || '');
             var newMovie2 = Logit.MovieFactory.fromTMDB(
               detail2,
-              entry2.rating || 3,
+              entry2.rating !== undefined && entry2.rating !== null && entry2.rating !== '' && Number(entry2.rating) > 0
+                ? entry2.rating
+                : null,
               watch,
               Logit.Import.normalizeDate(entry2.date)
             );
@@ -1287,8 +1383,7 @@ Logit.ProfilePage = {
         'https://api.tmdb.org/3/search/person?api_key=' +
           API +
           '&query=' +
-          encodeURIComponent(query),
-        { signal: this._dirSearchController.signal }
+          encodeURIComponent(query)
       );
       if (!data || !data.results) return;
       var directors = data.results.filter(function (p) {
@@ -1303,7 +1398,7 @@ Logit.ProfilePage = {
         item.setAttribute('data-url', imgUrl);
         item.innerHTML =
           '<img src="' +
-          imgUrl +
+          Logit.Utils.esc(imgUrl) +
           '" alt="' +
           Logit.Utils.esc(p.name) +
           '"><div class="directorItemInfo"><div class="directorItemName">' +

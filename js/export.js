@@ -30,7 +30,10 @@ Logit.Export = {
           c: m.c || '',
           lg: m.lg || '',
           ct: m.ct || '',
-          r: m.r !== undefined && m.r !== null ? String(m.r) : '',
+          r:
+            m.r !== undefined && m.r !== null && m.r !== '' && Number(m.r) > 0
+              ? String(m.r)
+              : null,
           d: m.d || '',
           w: m.w || '1st Watch',
           sp: m.sp || '',
@@ -50,7 +53,7 @@ Logit.Export = {
       // Canonical TXT export:
       // Title | Rating | Watch Date | Watch Status | Year | TMDB ID | IMDb ID
       const lines = movies.map(function (m) {
-        const ratingStr = m.r ? m.r + '/5' : '';
+        const ratingStr = m.r && Number(m.r) > 0 ? m.r + '/5' : '';
         return (
           (m.t || '').trim() +
           ' | ' +
