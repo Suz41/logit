@@ -41,19 +41,20 @@
    - Copy your **Client ID** and **Client Secret**.
 4. For persistent automatic reconnection, server-side token refresh, and server-side username login:
    - Run `supabase/username-uniqueness-migration.sql` and `supabase/drive-tokens-migration.sql` in the Supabase SQL Editor (see `docs/DATABASE_MIGRATION_GUIDE.md` for full order).
-   - Set Supabase Edge Function secrets:
+   - Set Supabase Edge Function secrets (link your project once with `supabase link --project-ref <your-project-ref>` or pass `--remote=<your-project-ref>`):
      ```bash
-     supabase secrets set \
+     ENC_KEY=$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")
+     supabase secrets set --remote=<your-project-ref> \
        GOOGLE_CLIENT_ID="526761149863-6hd6eg1mqjnj41ajtesr2k8g7ch70ail.apps.googleusercontent.com" \
        GOOGLE_CLIENT_SECRET="<your-google-oauth-client-secret>" \
-       DRIVE_TOKEN_ENCRYPTION_KEY="<32+-char-random-encryption-secret>"
+       DRIVE_TOKEN_ENCRYPTION_KEY="$ENC_KEY"
      ```
    - Deploy all Edge Functions:
      ```bash
-     supabase functions deploy username-signin
-     supabase functions deploy google-drive-auth
-     supabase functions deploy google-drive-token
-     supabase functions deploy google-drive-disconnect
+     supabase functions deploy username-signin --remote=<your-project-ref>
+     supabase functions deploy google-drive-auth --remote=<your-project-ref>
+     supabase functions deploy google-drive-token --remote=<your-project-ref>
+     supabase functions deploy google-drive-disconnect --remote=<your-project-ref>
      ```
    - **How Drive Sync Works:**
      - Google access tokens are kept **strictly in JS memory** (never written to `localStorage` or `sessionStorage`), while Google OAuth refresh tokens are stored exclusively server-side encrypted with AES-256-GCM.
