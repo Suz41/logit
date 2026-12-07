@@ -638,7 +638,8 @@ async function runAllTests() {
     assert.ok(schema.includes('CREATE TABLE IF NOT EXISTS public.pending_movies'));
     assert.ok(schema.includes('CREATE TABLE IF NOT EXISTS public.settings'));
     assert.ok(schema.includes('CREATE TABLE IF NOT EXISTS public.users'));
-    assert.ok(schema.includes('CREATE TABLE IF NOT EXISTS public.user_drive_tokens'));
+    assert.ok(schema.includes('CREATE TABLE IF NOT EXISTS public.user_backups'));
+    assert.ok(!schema.includes('user_drive_tokens'));
     assert.ok(schema.includes('HAVING count(*) > 1'));
     assert.ok(schema.includes('idx_users_username_ci_unique'));
     assert.ok(schema.includes('DROP FUNCTION IF EXISTS public.get_email_for_username(text)'));
@@ -661,21 +662,21 @@ async function runAllTests() {
     assert.ok(!sql.includes('GRANT EXECUTE ON FUNCTION get_email_for_username'));
   });
 
-  test('supabase/drive-tokens-migration.sql enforces strict RLS denial on client token access', () => {
-    assert.ok(fs.existsSync('supabase/drive-tokens-migration.sql'));
-    const sql = fs.readFileSync('supabase/drive-tokens-migration.sql', 'utf8');
+  test('supabase/user-backups-migration.sql enforces strict owner RLS on user_backups', () => {
+    assert.ok(fs.existsSync('supabase/user-backups-migration.sql'));
+    const sql = fs.readFileSync('supabase/user-backups-migration.sql', 'utf8');
     assert.ok(sql.includes('ENABLE ROW LEVEL SECURITY'));
-    assert.ok(sql.includes('USING (false)'));
+    assert.ok(sql.includes('auth.uid() = user_id'));
   });
 
   // ----------------------------------------------------
-  // SUITE 7: Regression Suite — Usernames, Ratings, Drive, Pending Recovery & RLS
+  // SUITE 7: Regression Suite — Usernames, Ratings, Backups, Pending Recovery & RLS
   // ----------------------------------------------------
   console.log('\n7. Comprehensive Regression Tests');
   const Auth = require('../js/auth.js');
   const MovieFactory = require('../js/movieFactory.js');
   const Storage = require('../js/storage.js');
-  const Drive = require('../js/drive.js');
+  const Backup = require('../js/backup.js');
 
   test('Case-insensitive username normalization treats Suzal, suzal, and SUZAL identically', () => {
     assert.strictEqual(Auth.normalizeUsername('Suzal'), 'suzal');
@@ -823,16 +824,19 @@ async function runAllTests() {
     }
   });
 
-  await testAsync('Null ratings survive Google Drive backup and restore round-trip', async () => {
+  await testAsync('Null ratings survive Local + Supabase backup and restore round-trip', async () => {
     const prevLS = global.localStorage;
     const prevSS = global.sessionStorage;
-    const prevFetch = global.fetch;
+    const restoreNav = mockNavigator(true);
     const prevStorage = global.Logit.Storage;
     const prevAuth = global.Logit.Auth;
     const prevSupabase = global.Logit.Supabase;
 
-    const store = {};
-    const sstore = {};
+    const store = {
+      logit_drive_token: 'legacy_drive_tok',
+      logit_drive_connected: 'true'
+    };
+    const sstore = { logit_drive_token: 'legacy_ss_tok' };
     global.localStorage = {
       getItem: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
       setItem: (k, v) => { store[k] = String(v); },
@@ -844,11 +848,33 @@ async function runAllTests() {
       removeItem: (k) => { delete sstore[k]; }
     };
 
-    let uploadedJson = null;
+    const cloudTable = {};
     const bulkRestored = [];
 
-    global.Logit.Auth = { getUserId: () => 'u_drive' };
-    global.Logit.Supabase = null;
+    global.Logit.Auth = { getUserId: () => 'u_backup' };
+    global.Logit.Supabase = {
+      getClient: () => ({
+        from: (tbl) => {
+          if (tbl === 'settings') {
+            return {
+              select: () => ({ eq: () => ({ single: async () => ({ data: { favorites: ['tt01'], avatar: 'av1' }, error: null }) }) }),
+              upsert: async () => ({ error: null })
+            };
+          }
+          return {
+            select: () => ({
+              eq: (_col, uid) => ({
+                maybeSingle: async () => ({ data: cloudTable[uid] || null, error: null })
+              })
+            }),
+            upsert: async (row) => {
+              cloudTable[row.user_id] = row;
+              return { error: null };
+            }
+          };
+        }
+      })
+    };
     global.Logit.Storage = {
       loadMovies: async () => ({
         movies: [
@@ -863,265 +889,57 @@ async function runAllTests() {
       }
     };
 
-    global.fetch = async (url, opts = {}) => {
-      if (url.includes('files?q=') && decodeURIComponent(url).includes("mimeType = 'application/vnd.google-apps.folder'")) {
-        return { ok: true, status: 200, json: async () => ({ files: [{ id: 'folder_1', name: 'Logit' }] }) };
-      }
-      if (url.includes('files?q=')) {
-        return { ok: true, status: 200, json: async () => ({ files: uploadedJson ? [{ id: 'file_1', name: 'logit-2-movies.json', createdTime: '2026-12-06T12:00:00Z' }] : [] }) };
-      }
-      if (url.includes('upload/drive/v3/files?uploadType=multipart')) {
-        const bodyStr = String(opts.body || '');
-        const jsonPart = bodyStr.split('\r\n\r\n')[2].split('\r\n--')[0];
-        uploadedJson = jsonPart;
-        return { ok: true, status: 200, json: async () => ({ id: 'file_1' }) };
-      }
-      if (url.includes('alt=media')) {
-        return { ok: true, status: 200, text: async () => uploadedJson };
-      }
-      return { ok: true, status: 200, json: async () => ({}) };
-    };
-
     try {
-      Drive.clearToken();
-      Drive._accessToken = 'valid_tok';
-      Drive._expiresAt = Date.now() + 3600000;
-      Drive._authMode = 'browser';
+      Backup.init();
+      // Legacy Drive keys must be scrubbed on startup
+      assert.strictEqual(store.logit_drive_token, undefined);
+      assert.strictEqual(store.logit_drive_connected, undefined);
+      assert.strictEqual(sstore.logit_drive_token, undefined);
 
-      const bRes = await Drive.backup({ auto: false });
+      const bRes = await Backup.backupToCloud({ auto: false });
       assert.strictEqual(bRes.success, true, bRes.message);
-      const parsedBackup = JSON.parse(uploadedJson);
-      assert.strictEqual(parsedBackup.movies[0].r, null);
-      assert.strictEqual(parsedBackup.movies[1].r, '4.5');
+      assert.strictEqual(bRes.cloudSaved, true);
+      assert.strictEqual(bRes.localSaved, true);
+      assert.strictEqual(cloudTable.u_backup.backup_data.movies[0].r, null);
+      assert.strictEqual(cloudTable.u_backup.backup_data.movies[1].r, '4.5');
 
-      const rRes = await Drive.restore();
+      const rRes = await Backup.restoreFromCloud();
       assert.strictEqual(rRes.success, true, rRes.message);
       assert.strictEqual(bulkRestored.length, 2);
       assert.strictEqual(bulkRestored[0].r, null);
       assert.strictEqual(bulkRestored[1].r, '4.5');
     } finally {
-      Drive.clearToken();
+      Backup.clearSessionState();
       global.localStorage = prevLS;
       global.sessionStorage = prevSS;
-      global.fetch = prevFetch;
+      restoreNav();
       global.Logit.Storage = prevStorage;
       global.Logit.Auth = prevAuth;
       global.Logit.Supabase = prevSupabase;
     }
   });
 
-  await testAsync('Expired Google access tokens are cleared safely and never fake reconnection', async () => {
-    const prevLS = global.localStorage;
-    const prevSS = global.sessionStorage;
-    const store = {
-      logit_drive_token: 'expired_tok',
-      logit_drive_token_expires_at: String(Date.now() - 10000),
-      logit_drive_auth_mode: 'browser',
-      logit_drive_connected: 'true'
-    };
-    const sstore = {};
-    global.localStorage = {
-      getItem: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
-      setItem: (k, v) => { store[k] = String(v); },
-      removeItem: (k) => { delete store[k]; }
-    };
-    global.sessionStorage = {
-      getItem: (k) => (Object.prototype.hasOwnProperty.call(sstore, k) ? sstore[k] : null),
-      setItem: (k, v) => { sstore[k] = String(v); },
-      removeItem: (k) => { delete sstore[k]; }
-    };
-
-    try {
-      Drive._initialized = false;
-      Drive._accessToken = 'expired_tok';
-      Drive._expiresAt = Date.now() - 10000;
-      Drive.init();
-
-      assert.strictEqual(Drive.isAuthenticated(), false);
-      assert.strictEqual(Drive.getStatus().state, 'failed');
-      assert.strictEqual(await Drive.ensureValidToken(), false);
-      assert.strictEqual(store.logit_drive_token, undefined);
-      assert.strictEqual(store.logit_drive_token_expires_at, undefined);
-      assert.strictEqual(sstore.logit_drive_token, undefined);
-    } finally {
-      Drive.clearToken();
-      global.localStorage = prevLS;
-      global.sessionStorage = prevSS;
-    }
-  });
-
-  await testAsync('Google Drive access tokens are NEVER persisted in localStorage or sessionStorage', async () => {
-    const prevLS = global.localStorage;
-    const prevSS = global.sessionStorage;
-    const prevFetch = global.fetch;
-    const prevSupabase = global.Logit.Supabase;
-    const store = {
-      logit_drive_token: 'legacy_leaked_token',
-      logit_drive_token_expires_at: String(Date.now() + 3600000),
-      supabase_url: 'https://proj.supabase.co',
-      supabase_anon_key: 'anon-key'
-    };
-    const sstore = {
-      logit_drive_token: 'legacy_session_token'
-    };
-    global.localStorage = {
-      getItem: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
-      setItem: (k, v) => { store[k] = String(v); },
-      removeItem: (k) => { delete store[k]; }
-    };
-    global.sessionStorage = {
-      getItem: (k) => (Object.prototype.hasOwnProperty.call(sstore, k) ? sstore[k] : null),
-      setItem: (k, v) => { sstore[k] = String(v); },
-      removeItem: (k) => { delete sstore[k]; }
-    };
-    global.Logit.Supabase = {
-      getSession: async () => ({ access_token: 'sb_jwt_123' })
-    };
-    global.fetch = async () => ({
-      ok: true,
-      status: 200,
-      json: async () => ({
-        connected: true,
-        access_token: 'fresh_mem_access_token',
-        expires_in: 3600,
-        email: 'user@gmail.com',
-        name: 'User'
-      })
-    });
-
-    try {
-      Drive.clearToken();
-      Drive._initialized = false;
-      Drive.init();
-
-      // Legacy persisted tokens must be scrubbed on startup and never loaded into memory
-      assert.strictEqual(store.logit_drive_token, undefined);
-      assert.strictEqual(store.logit_drive_token_expires_at, undefined);
-      assert.strictEqual(sstore.logit_drive_token, undefined);
-
-      // Browser fallback token stays strictly in memory
-      Drive._onBrowserTokenResponse({ access_token: 'browser_mem_only', expires_in: 3600 });
-      assert.strictEqual(Drive._accessToken, 'browser_mem_only');
-      assert.strictEqual(store.logit_drive_token, undefined);
-      assert.strictEqual(sstore.logit_drive_token, undefined);
-
-      // Edge server refresh keeps access token strictly in memory
-      const refreshed = await Drive.refreshTokenFromServer();
-      assert.strictEqual(refreshed, true);
-      assert.strictEqual(Drive._accessToken, 'fresh_mem_access_token');
-      assert.strictEqual(store.logit_drive_token, undefined);
-      assert.strictEqual(store.logit_drive_token_expires_at, undefined);
-      assert.strictEqual(sstore.logit_drive_token, undefined);
-      assert.strictEqual(store.logit_drive_auth_mode, 'edge');
-    } finally {
-      Drive.clearToken();
-      global.localStorage = prevLS;
-      global.sessionStorage = prevSS;
-      global.fetch = prevFetch;
-      global.Logit.Supabase = prevSupabase;
-    }
-  });
-
-  await testAsync('Expired Edge access token refreshes automatically; revoked auth sets explicit failed state; disconnect revokes server-side', async () => {
-    const prevLS = global.localStorage;
-    const prevSS = global.sessionStorage;
-    const prevFetch = global.fetch;
-    const prevSupabase = global.Logit.Supabase;
-    const store = {
-      supabase_url: 'https://proj.supabase.co',
-      supabase_anon_key: 'anon-key',
-      logit_drive_auth_mode: 'edge',
-      logit_drive_connected: 'true'
-    };
-    const sstore = {};
-    global.localStorage = {
-      getItem: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
-      setItem: (k, v) => { store[k] = String(v); },
-      removeItem: (k) => { delete store[k]; }
-    };
-    global.sessionStorage = {
-      getItem: (k) => (Object.prototype.hasOwnProperty.call(sstore, k) ? sstore[k] : null),
-      setItem: (k, v) => { sstore[k] = String(v); },
-      removeItem: (k) => { delete sstore[k]; }
-    };
-    global.Logit.Supabase = {
-      getSession: async () => ({ access_token: 'sb_jwt_123' })
-    };
-
-    let tokenEndpointMode = 'refresh_ok';
-    let disconnectCalled = false;
-    global.fetch = async (url) => {
-      if (url.includes('google-drive-token')) {
-        if (tokenEndpointMode === 'refresh_ok') {
-          return {
-            ok: true,
-            status: 200,
-            json: async () => ({ connected: true, access_token: 'rotated_access_tok', expires_in: 3600 })
-          };
-        }
-        return {
-          ok: false,
-          status: 401,
-          json: async () => ({ connected: false, expired: true, revoked: true, error: 'Google Drive authorization was revoked or expired.' })
-        };
-      }
-      if (url.includes('google-drive-disconnect')) {
-        disconnectCalled = true;
-        return { ok: true, status: 200, json: async () => ({ disconnected: true }) };
-      }
-      return { ok: true, status: 200, json: async () => ({}) };
-    };
-
-    try {
-      // 1. Expired in-memory token auto-refreshes via Edge Function when authMode === 'edge'
-      Drive.clearToken();
-      Drive._authMode = 'edge';
-      Drive._accessToken = 'old_expired_tok';
-      Drive._expiresAt = Date.now() - 5000;
-      const validAfterRefresh = await Drive.ensureValidToken();
-      assert.strictEqual(validAfterRefresh, true);
-      assert.strictEqual(Drive._accessToken, 'rotated_access_tok');
-
-      // 2. Disconnect calls server-side disconnect/revoke and clears state
-      await Drive.signOut();
-      assert.strictEqual(disconnectCalled, true);
-      assert.strictEqual(Drive._accessToken, null);
-      assert.strictEqual(Drive.getStatus().state, 'disconnected');
-
-      // 3. Revoked Google authorization triggers explicit failed state & clears connected flag
-      Drive._authMode = 'edge';
-      tokenEndpointMode = 'revoked';
-      const revokedOk = await Drive.refreshTokenFromServer();
-      assert.strictEqual(revokedOk, false);
-      assert.strictEqual(Drive.getStatus().state, 'failed');
-      assert.strictEqual(store.logit_drive_connected, undefined);
-    } finally {
-      Drive.clearToken();
-      global.localStorage = prevLS;
-      global.sessionStorage = prevSS;
-      global.fetch = prevFetch;
-      global.Logit.Supabase = prevSupabase;
-    }
-  });
-
-  await testAsync('Drive backup prevents overlapping operations and schedules retry on transient failure', async () => {
+  await testAsync('Backup prevents overlapping operations, schedules retry on failure, and scopes snapshots per user', async () => {
     const prevLS = global.localStorage;
     const prevSS = global.sessionStorage;
     const prevStorage = global.Logit.Storage;
+    const prevAuth = global.Logit.Auth;
+    const prevSupabase = global.Logit.Supabase;
     const store = {};
-    const sstore = {};
     global.localStorage = {
       getItem: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
       setItem: (k, v) => { store[k] = String(v); },
       removeItem: (k) => { delete store[k]; }
     };
     global.sessionStorage = {
-      getItem: (k) => (Object.prototype.hasOwnProperty.call(sstore, k) ? sstore[k] : null),
-      setItem: (k, v) => { sstore[k] = String(v); },
-      removeItem: (k) => { delete sstore[k]; }
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {}
     };
 
     let loadCalls = 0;
+    global.Logit.Auth = { getUserId: () => 'u_retry' };
+    global.Logit.Supabase = { getClient: () => null };
     global.Logit.Storage = {
       loadMovies: async () => {
         loadCalls++;
@@ -1131,27 +949,32 @@ async function runAllTests() {
     };
 
     try {
-      Drive.clearToken();
-      Drive._accessToken = 'valid_tok';
-      Drive._expiresAt = Date.now() + 3600000;
-      Drive._authMode = 'browser';
+      Backup.clearSessionState();
+      Backup.init();
 
-      // Trigger two overlapping backups simultaneously -> only 1 execution runs at once, 2nd queues
       const [res1, res2] = await Promise.all([
-        Drive.backup({ auto: true }),
-        Drive.backup({ auto: true })
+        Backup.backupToCloud({ auto: true }),
+        Backup.backupToCloud({ auto: true })
       ]);
 
       assert.strictEqual(res1.success, false);
       assert.strictEqual(res2.success, false);
-      assert.strictEqual(loadCalls, 1, 'Overlapping backup call should share active flight instead of colliding');
-      assert.strictEqual(Drive.getStatus().state, 'failed');
-      assert.ok(Drive._retryTimer !== null || Drive._retryCount >= 1, 'Transient failure should schedule backoff retry');
+      assert.strictEqual(loadCalls, 1, 'Overlapping backup call should share active flight');
+      assert.strictEqual(Backup.getStatus().state, 'failed');
+      assert.ok(Backup._retryTimer !== null || Backup._retryCount >= 1, 'Transient failure should schedule backoff retry');
+
+      // Per-user snapshot isolation
+      Backup.saveLocalSnapshot({ version: 2, movies: [{ id: '1', t: 'User A Film', r: null }] }, 'userA');
+      Backup.saveLocalSnapshot({ version: 2, movies: [{ id: '2', t: 'User B Film', r: '5' }] }, 'userB');
+      assert.strictEqual(Backup.getLocalSnapshot('userA').movies[0].t, 'User A Film');
+      assert.strictEqual(Backup.getLocalSnapshot('userB').movies[0].t, 'User B Film');
     } finally {
-      Drive.clearToken();
+      Backup.clearSessionState();
       global.localStorage = prevLS;
       global.sessionStorage = prevSS;
       global.Logit.Storage = prevStorage;
+      global.Logit.Auth = prevAuth;
+      global.Logit.Supabase = prevSupabase;
     }
   });
 
@@ -1456,129 +1279,85 @@ async function runAllTests() {
     assert.strictEqual(wsDup.rows[1].username, ' suzal  ');
   });
 
-  await testAsync('Edge Function AES-256-GCM crypto and security invariants (unauthorized/cross-user/rotation/failure)', async () => {
-    const deriveKey = async (secret) => {
-      if (!secret || secret.length < 16) throw new Error('Key too short');
-      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(secret));
-      return crypto.subtle.importKey('raw', digest, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
-    };
-    const encrypt = async (plain, secret) => {
-      const k = await deriveKey(secret);
-      const iv = crypto.getRandomValues(new Uint8Array(12));
-      const enc = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, new TextEncoder().encode(plain));
-      return {
-        ciphertext: Buffer.from(enc).toString('base64'),
-        iv: Buffer.from(iv).toString('base64')
-      };
-    };
-    const decrypt = async (cipherB64, ivB64, secret) => {
-      const k = await deriveKey(secret);
-      const dec = await crypto.subtle.decrypt(
-        { name: 'AES-GCM', iv: Buffer.from(ivB64, 'base64') },
-        k,
-        Buffer.from(cipherB64, 'base64')
-      );
-      return new TextDecoder().decode(dec);
-    };
-
-    const masterKey = 'super-strong-drive-token-secret-32chars!';
-    const enc = await encrypt('1//refresh_token_secret', masterKey);
-    assert.notStrictEqual(enc.ciphertext, '1//refresh_token_secret');
-    assert.strictEqual(await decrypt(enc.ciphertext, enc.iv, masterKey), '1//refresh_token_secret');
-
-    // Wrong encryption key must fail explicitly
-    await assert.rejects(async () => {
-      await decrypt(enc.ciphertext, enc.iv, 'wrong-encryption-key-must-fail-32chars');
-    });
-
-    // Verify all Edge Functions enforce auth, ownership scoping, no refresh token leakage, and rotation handling
-    const authFn = fs.readFileSync('supabase/functions/google-drive-auth/index.ts', 'utf8');
-    const tokenFn = fs.readFileSync('supabase/functions/google-drive-token/index.ts', 'utf8');
-    const disconnectFn = fs.readFileSync('supabase/functions/google-drive-disconnect/index.ts', 'utf8');
+  test('username-signin Edge Function enforces uniform 401 non-enumeration and escapes LIKE wildcards', () => {
     const usernameSigninFn = fs.readFileSync('supabase/functions/username-signin/index.ts', 'utf8');
-
-    const authSuccessPayload = authFn.slice(authFn.lastIndexOf('return jsonResponse({'));
-    const tokenSuccessPayload = tokenFn.slice(tokenFn.lastIndexOf('return jsonResponse({'));
-
-    assert.ok(authFn.includes('getAuthenticatedUser(req)') && authFn.includes('user_id: user.id'));
-    assert.ok(!authSuccessPayload.includes('refresh_token'), 'Auth Edge Function response must never leak refresh_token');
-    assert.ok(tokenFn.includes('getAuthenticatedUser(req)') && tokenFn.includes(".eq('user_id', user.id)"));
-    assert.ok(tokenFn.includes('if (refreshJson.refresh_token)') && tokenFn.includes('encryptSecret(refreshJson.refresh_token'));
-    assert.ok(!tokenSuccessPayload.includes('refresh_token'), 'Token Edge Function response must never leak refresh_token');
-    assert.ok(disconnectFn.includes('getAuthenticatedUser(req)') && disconnectFn.includes(".eq('user_id', user.id)"));
     assert.ok(usernameSigninFn.includes('Invalid login credentials') && usernameSigninFn.includes('401'));
+    assert.ok(usernameSigninFn.includes('getServiceAdmin()'));
+    assert.ok(usernameSigninFn.includes('signInWithPassword'));
   });
 
-  await testAsync('Drive backup queues newer requests and aborts empty-library overwrite when verification fails', async () => {
+  await testAsync('Backup queues newer requests and aborts empty-library overwrite when populated backup exists', async () => {
     const prevLS = global.localStorage;
     const prevSS = global.sessionStorage;
-    const prevFetch = global.fetch;
+    const restoreNav = mockNavigator(true);
     const prevStorage = global.Logit.Storage;
     const prevAuth = global.Logit.Auth;
+    const prevSupabase = global.Logit.Supabase;
     const store = {};
-    const sstore = {};
     global.localStorage = {
       getItem: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
       setItem: (k, v) => { store[k] = String(v); },
       removeItem: (k) => { delete store[k]; }
     };
-    global.sessionStorage = {
-      getItem: (k) => (Object.prototype.hasOwnProperty.call(sstore, k) ? sstore[k] : null),
-      setItem: (k, v) => { sstore[k] = String(v); },
-      removeItem: (k) => { delete sstore[k]; }
-    };
+    global.sessionStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
     global.Logit.Auth = { getUserId: () => 'u_safeguard' };
 
-    let uploadCalled = false;
+    let cloudUpsertCalled = false;
     global.Logit.Storage = {
       loadMovies: async () => ({ movies: [], error: null })
     };
-    global.fetch = async (url) => {
-      if (url.includes('files?q=') && decodeURIComponent(url).includes("mimeType = 'application/vnd.google-apps.folder'")) {
-        return { ok: true, status: 200, json: async () => ({ files: [{ id: 'folder_1', name: 'Logit' }] }) };
-      }
-      if (url.includes('files?q=')) {
-        return { ok: true, status: 200, json: async () => ({ files: [{ id: 'file_1', name: 'logit-10-movies.json', createdTime: '2026-12-06T12:00:00Z' }] }) };
-      }
-      if (url.includes('alt=media')) {
-        return { ok: false, status: 503, text: async () => 'Transient download error' };
-      }
-      uploadCalled = true;
-      return { ok: true, status: 200, json: async () => ({}) };
+    global.Logit.Supabase = {
+      getClient: () => ({
+        from: (tbl) => {
+          if (tbl === 'settings') {
+            return { select: () => ({ eq: () => ({ single: async () => ({ data: {}, error: null }) }) }) };
+          }
+          return {
+            select: () => ({
+              eq: () => ({
+                maybeSingle: async () => ({ data: { movies_count: 10 }, error: null })
+              })
+            }),
+            upsert: async () => {
+              cloudUpsertCalled = true;
+              return { error: null };
+            }
+          };
+        }
+      })
     };
 
     try {
-      Drive.clearToken();
-      Drive._accessToken = 'valid_tok';
-      Drive._expiresAt = Date.now() + 3600000;
-      Drive._authMode = 'browser';
+      Backup.clearSessionState();
+      Backup.init();
 
-      // Trigger backup with empty library when verification of existing backup fails -> MUST abort cleanly
-      const emptyAbortRes = await Drive.backup({ auto: false });
+      // Empty library MUST abort rather than overwrite populated cloud backup
+      const emptyAbortRes = await Backup.backupToCloud({ auto: false });
       assert.strictEqual(emptyAbortRes.success, false);
-      assert.strictEqual(uploadCalled, false, 'Must NEVER overwrite existing backup when verification fails');
+      assert.strictEqual(cloudUpsertCalled, false, 'Must NEVER overwrite populated cloud backup with empty library');
 
       // Overlapping backup call marks _backupQueued without colliding
       let secondTriggered = false;
-      const origTrigger = Drive.triggerAutoBackup;
-      Drive.triggerAutoBackup = async () => {
+      const origTrigger = Backup.triggerAutoBackup;
+      Backup.triggerAutoBackup = async () => {
         secondTriggered = true;
         return { success: true, message: 'Queued run executed' };
       };
       try {
-        await Promise.all([Drive.backup({ auto: false }), Drive.backup({ auto: false })]);
+        await Promise.all([Backup.backupToCloud({ auto: false }), Backup.backupToCloud({ auto: false })]);
         await new Promise((r) => setTimeout(r, 300));
         assert.strictEqual(secondTriggered, true, 'Newer overlapping backup request must run after active flight completes');
       } finally {
-        Drive.triggerAutoBackup = origTrigger;
+        Backup.triggerAutoBackup = origTrigger;
       }
     } finally {
-      Drive.clearToken();
+      Backup.clearSessionState();
       global.localStorage = prevLS;
       global.sessionStorage = prevSS;
-      global.fetch = prevFetch;
+      restoreNav();
       global.Logit.Storage = prevStorage;
       global.Logit.Auth = prevAuth;
+      global.Logit.Supabase = prevSupabase;
     }
   });
 

@@ -44,12 +44,6 @@
       defer
       src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"
     ></script>
-    <script
-      defer
-      src="https://accounts.google.com/gsi/client"
-      async
-      defer
-    ></script>
   </head>
   <body>
     <header class="header" id="header">
@@ -422,7 +416,7 @@
     <script defer src="js/ui.js?v=59"></script>
     <script defer src="js/supabase.js?v=59"></script>
     <script defer src="js/auth.js?v=62"></script>
-    <script defer src="js/drive.js?v=62"></script>
+    <script defer src="js/backup.js?v=63"></script>
     <script defer src="js/parser.js?v=60"></script>
     <script defer src="js/pending.js?v=62"></script>
     <script defer src="js/library.js?v=62"></script>
@@ -441,9 +435,9 @@
           if (userId) localStorage.setItem('logit_user_id', userId);
           if (Logit.Pending) Logit.Pending.updateBadges();
 
-          // Initialize Google Drive so persistent Edge authorization & automatic backup work while Log!t is open
-          if (Logit.Drive) {
-            Logit.Drive.init();
+          // Initialize local + Supabase cloud backup integration while Log!t is open
+          if (Logit.Backup) {
+            Logit.Backup.init();
           }
         });
 

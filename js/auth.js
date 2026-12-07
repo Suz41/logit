@@ -113,7 +113,11 @@ Logit.Auth = {
    * @returns {string|null}
    */
   getUserId() {
-    return localStorage.getItem('logit_user_id');
+    try {
+      return typeof localStorage !== 'undefined' ? localStorage.getItem('logit_user_id') : null;
+    } catch (_) {
+      return null;
+    }
   },
 
   setupButtons() {
@@ -562,9 +566,13 @@ Logit.Auth = {
     localStorage.removeItem('logit_user_id');
     localStorage.removeItem(this._SESSION_TIMEOUT_KEY);
 
-    // Clear Drive tokens on sign-out to prevent account mix-ups
-    if (Logit.Drive && typeof Logit.Drive.clearToken === 'function') {
-      Logit.Drive.clearToken();
+    // Clear backup session state & scrub any legacy tokens on sign-out to prevent account mix-ups
+    if (Logit.Backup && typeof Logit.Backup.clearSessionState === 'function') {
+      Logit.Backup.clearSessionState();
+    } else if (typeof localStorage !== 'undefined') {
+      ['logit_drive_token', 'logit_drive_token_expires_at', 'logit_drive_connected'].forEach(function (k) {
+        try { localStorage.removeItem(k); } catch (_) {}
+      });
     }
 
     var target = 'welcome.html';

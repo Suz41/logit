@@ -166,20 +166,18 @@ CREATE INDEX IF NOT EXISTS idx_pending_movies_user_created ON public.pending_mov
 CREATE INDEX IF NOT EXISTS idx_pending_movies_user_tmdb ON public.pending_movies (user_id, tmdb_id);
 
 -- ------------------------------------------------------------
--- 5. Table: user_drive_tokens (Encrypted Google Drive Refresh Tokens)
+-- 5. Table: user_backups (Supabase Cloud Backup Snapshots)
 -- ------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS public.user_drive_tokens (
+CREATE TABLE IF NOT EXISTS public.user_backups (
   user_id UUID PRIMARY KEY REFERENCES auth.users (id) ON DELETE CASCADE,
-  encrypted_refresh_token TEXT NOT NULL,
-  token_iv TEXT NOT NULL,
-  google_email TEXT,
-  google_name TEXT,
-  scope TEXT,
+  backup_version INTEGER NOT NULL DEFAULT 2,
+  movies_count INTEGER NOT NULL DEFAULT 0,
+  backup_data JSONB NOT NULL,
   created_at TIMESTAMPTZ DEFAULT now(),
   updated_at TIMESTAMPTZ DEFAULT now()
 );
 
-CREATE INDEX IF NOT EXISTS idx_user_drive_tokens_updated ON public.user_drive_tokens (updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_user_backups_updated ON public.user_backups (updated_at DESC);
 
 -- ------------------------------------------------------------
 -- 6. Row Level Security (RLS)
@@ -188,7 +186,7 @@ ALTER TABLE public.movies ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.settings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.pending_movies ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.user_drive_tokens ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.user_backups ENABLE ROW LEVEL SECURITY;
 
 -- Movies
 DROP POLICY IF EXISTS "Users can view own movies" ON public.movies;
@@ -231,13 +229,15 @@ CREATE POLICY "Users can update own pending movies" ON public.pending_movies FOR
 DROP POLICY IF EXISTS "Users can delete own pending movies" ON public.pending_movies;
 CREATE POLICY "Users can delete own pending movies" ON public.pending_movies FOR DELETE USING (auth.uid() = user_id);
 
--- Google Drive Encrypted Refresh Tokens (Server-only access via Edge Functions)
-DROP POLICY IF EXISTS "Deny client access to drive tokens" ON public.user_drive_tokens;
-CREATE POLICY "Deny client access to drive tokens"
-  ON public.user_drive_tokens
-  FOR ALL
-  USING (false)
-  WITH CHECK (false);
+-- User Backups (Strict owner-only access)
+DROP POLICY IF EXISTS "Users can view own backup" ON public.user_backups;
+CREATE POLICY "Users can view own backup" ON public.user_backups FOR SELECT USING (auth.uid() = user_id);
+DROP POLICY IF EXISTS "Users can insert own backup" ON public.user_backups;
+CREATE POLICY "Users can insert own backup" ON public.user_backups FOR INSERT WITH CHECK (auth.uid() = user_id);
+DROP POLICY IF EXISTS "Users can update own backup" ON public.user_backups;
+CREATE POLICY "Users can update own backup" ON public.user_backups FOR UPDATE USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
+DROP POLICY IF EXISTS "Users can delete own backup" ON public.user_backups;
+CREATE POLICY "Users can delete own backup" ON public.user_backups FOR DELETE USING (auth.uid() = user_id);
 
 -- ------------------------------------------------------------
 -- 7. Helper RPC Functions (No email lookup RPC exposed publicly)

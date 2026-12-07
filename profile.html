@@ -42,12 +42,6 @@
       defer
       src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"
     ></script>
-    <script
-      defer
-      src="https://accounts.google.com/gsi/client"
-      async
-      defer
-    ></script>
   </head>
   <body>
     <div class="posterBg" id="posterBg"></div>
@@ -363,10 +357,10 @@
               </div>
             </div>
 
-            <!-- 2. GOOGLE DRIVE -->
+            <!-- 2. CLOUD & LOCAL BACKUP STATUS -->
             <div class="contentBlock">
-              <h3 class="blockTitle">GOOGLE DRIVE</h3>
-              <div class="driveCloudCard minimal" id="driveAccountCard">
+              <h3 class="blockTitle">CLOUD SYNC</h3>
+              <div class="driveCloudCard minimal" id="backupCloudCard">
                 <div class="driveCloudHeaderTop">
                   <div class="driveCloudIcon">
                     <svg
@@ -382,37 +376,37 @@
                   </div>
                   <div class="driveCloudTitleWrap">
                     <div class="driveCloudTitleRow">
-                      <span class="driveCloudTitle" id="driveAccountName"
-                        >Google Drive</span
+                      <span class="driveCloudTitle" id="backupCloudTitle"
+                        >Supabase Backup</span
                       >
                       <span
-                        class="driveStatusBadge disconnected"
-                        id="driveStatusBadge"
+                        class="driveStatusBadge connected"
+                        id="backupStatusBadge"
                       >
                         <span class="statusDot"></span>
-                        <span id="driveStatusText">Not Connected</span>
+                        <span id="backupStatusText">Synced</span>
                       </span>
                     </div>
-                    <div class="driveCloudEmail" id="driveAccountEmail">
-                      No Google account linked
+                    <div class="driveCloudEmail" id="backupStatusSubtitle">
+                      Automatic local + Supabase backups enabled
                     </div>
                   </div>
                 </div>
                 <button
                   type="button"
                   class="driveConnectBtn"
-                  id="driveConnectBtn"
+                  id="syncBackupBtn"
                 >
-                  Connect
+                  Sync Now
                 </button>
               </div>
             </div>
 
             <!-- 3. BACKUP & DATA -->
             <div class="contentBlock">
-              <h3 class="blockTitle">BACKUP & DATA</h3>
+              <h3 class="blockTitle">BACKUP &amp; DATA</h3>
               <div class="settingsList">
-                <button class="settingsItem" id="driveBackupBtn">
+                <button class="settingsItem" id="cloudBackupBtn">
                   <svg
                     width="16"
                     height="16"
@@ -428,7 +422,7 @@
                     <path d="m16 16-4-4-4 4" />
                   </svg>
                   <div class="backupInfo">
-                    <span class="backupLabel">Backup to Drive</span>
+                    <span class="backupLabel">Backup to Supabase</span>
                     <span class="backupTime" id="lastBackupTime">Never</span>
                   </div>
                   <svg
@@ -442,7 +436,7 @@
                     <polyline points="9 18 15 12 9 6" />
                   </svg>
                 </button>
-                <button class="settingsItem" id="driveRestoreBtn">
+                <button class="settingsItem" id="cloudRestoreBtn">
                   <svg
                     width="16"
                     height="16"
@@ -457,7 +451,7 @@
                     <path d="M12 12v9" />
                     <path d="m8 17 4 4 4-4" />
                   </svg>
-                  <span>Restore from Drive</span>
+                  <span>Restore from Supabase Backup</span>
                   <svg
                     width="14"
                     height="14"
@@ -469,6 +463,57 @@
                     <polyline points="9 18 15 12 9 6" />
                   </svg>
                 </button>
+                <button class="settingsItem" id="localBackupBtn">
+                  <svg
+                    width="16"
+                    height="16"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    viewBox="0 0 24 24"
+                  >
+                    <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4" />
+                    <polyline points="7 10 12 15 17 10" />
+                    <line x1="12" y1="15" x2="12" y2="3" />
+                  </svg>
+                  <span>Save Local Backup (.json)</span>
+                  <svg
+                    width="14"
+                    height="14"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    viewBox="0 0 24 24"
+                  >
+                    <polyline points="9 18 15 12 9 6" />
+                  </svg>
+                </button>
+                <button class="settingsItem" id="localRestoreBtn">
+                  <svg
+                    width="16"
+                    height="16"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    viewBox="0 0 24 24"
+                  >
+                    <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4" />
+                    <polyline points="17 8 12 3 7 8" />
+                    <line x1="12" y1="3" x2="12" y2="15" />
+                  </svg>
+                  <span>Restore Local Backup (.json)</span>
+                  <svg
+                    width="14"
+                    height="14"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    viewBox="0 0 24 24"
+                  >
+                    <polyline points="9 18 15 12 9 6" />
+                  </svg>
+                </button>
+                <input type="file" id="localBackupFileInput" accept=".json,application/json" style="display: none" />
                 <button class="settingsItem" id="importBtn">
                   <svg
                     width="16"
@@ -835,7 +880,7 @@
     <script defer src="js/export.js?v=62"></script>
     <script defer src="js/overlays.js?v=58"></script>
     <script defer src="js/posterPicker.js?v=58"></script>
-    <script defer src="js/drive.js?v=62"></script>
+    <script defer src="js/backup.js?v=63"></script>
     <script defer src="js/posterCycle.js?v=58"></script>
     <script defer src="js/profile.js?v=62"></script>
     <script>

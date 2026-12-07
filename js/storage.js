@@ -179,27 +179,23 @@ Logit.Storage = {
   },
 
   /**
-   * Public alias to schedule an automatic Google Drive backup (e.g. after settings/favorites changes).
+   * Public alias to schedule an automatic backup (e.g. after settings/favorites changes).
    */
   scheduleAutoBackup() {
     this._scheduleAutoBackup();
   },
 
   /**
-   * Schedule auto-backup to Google Drive (debounced)
+   * Schedule auto-backup to local snapshot + Supabase cloud snapshot (debounced).
    */
   _scheduleAutoBackup() {
     if (this._autoBackupTimer) clearTimeout(this._autoBackupTimer);
     this._autoBackupTimer = setTimeout(async function () {
-      if (Logit.Drive) {
+      if (Logit.Backup && typeof Logit.Backup.triggerAutoBackup === 'function') {
         try {
-          if (typeof Logit.Drive.triggerAutoBackup === 'function') {
-            await Logit.Drive.triggerAutoBackup();
-          } else if (Logit.Drive.isAuthenticated && Logit.Drive.isAuthenticated()) {
-            await Logit.Drive.backup();
-          }
+          await Logit.Backup.triggerAutoBackup();
         } catch (e) {
-          console.warn('[Drive] Auto-backup while app is open failed:', e);
+          console.warn('[Backup] Auto-backup while app is open failed:', e);
         }
       }
     }, 5000);

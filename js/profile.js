@@ -41,17 +41,10 @@ Logit.ProfilePage = {
       await this.loadFavoritesFromCloud();
       this.loadFavorites();
       this.updateStorageInfo();
-      // Initialize Google Drive for in-app auto-backup & live status updates
-      if (Logit.Drive) {
-        Logit.Drive.init();
-        if (typeof Logit.Drive.ensureValidToken === 'function') {
-          var driveProfile = this;
-          Logit.Drive.ensureValidToken().then(function (ok) {
-            if (ok) driveProfile.refreshBackupTimeFromDrive();
-          }).catch(function () {});
-        } else if (Logit.Drive.isAuthenticated()) {
-          this.refreshBackupTimeFromDrive();
-        }
+      // Initialize Log!t Local + Supabase Cloud Backup & live status updates
+      if (Logit.Backup) {
+        Logit.Backup.init();
+        this.refreshBackupTime();
       }
       this.showLastBackup();
     } catch (e) {
@@ -78,18 +71,18 @@ Logit.ProfilePage = {
     }
   },
 
-  async refreshBackupTimeFromDrive() {
+  async refreshBackupTime() {
     var el = document.getElementById('lastBackupTime');
-    if (!el || !Logit.Drive || !Logit.Drive.isAuthenticated()) return;
+    if (!el || !Logit.Backup) return;
 
     try {
-      var driveTime = await Logit.Drive.getLastBackupTime();
-      if (driveTime) {
-        localStorage.setItem(this._LAST_BACKUP_KEY, String(driveTime));
+      var backupTs = await Logit.Backup.getLastBackupTime();
+      if (backupTs) {
+        localStorage.setItem(this._LAST_BACKUP_KEY, String(backupTs));
         this.showLastBackup();
       }
     } catch (e) {
-      console.error('Drive backup refresh failed:', e);
+      console.error('Backup timestamp refresh failed:', e);
     }
   },
 
@@ -645,164 +638,131 @@ Logit.ProfilePage = {
         }
       });
 
-    // Google Drive Backup/Restore & Status Management
-    async function updateDriveStatusUI(statusSnapshot) {
-      var badge = $('driveStatusBadge');
-      var statusText = $('driveStatusText');
-      var emailEl = $('driveAccountEmail');
-      var nameEl = $('driveAccountName');
-      var connectBtn = $('driveConnectBtn');
+    // Local + Supabase Cloud Backup Management
+    function updateBackupStatusUI(statusSnapshot) {
+      var badge = $('backupStatusBadge');
+      var statusText = $('backupStatusText');
+      var subtitleEl = $('backupStatusSubtitle');
+      var syncBtn = $('syncBackupBtn');
 
-      if (!badge || !emailEl || !connectBtn) return;
+      if (!badge || !subtitleEl) return;
 
-      var status = statusSnapshot || (Logit.Drive && typeof Logit.Drive.getStatus === 'function' ? Logit.Drive.getStatus() : null);
-      var state = status ? status.state : 'disconnected';
-      var isLinked = Logit.Drive && (typeof Logit.Drive.isConnected === 'function' ? Logit.Drive.isConnected() : Logit.Drive.isAuthenticated());
+      var status = statusSnapshot || (Logit.Backup && typeof Logit.Backup.getStatus === 'function' ? Logit.Backup.getStatus() : null);
+      var state = status ? status.state : 'local';
 
       if (state === 'syncing') {
         badge.className = 'driveStatusBadge syncing';
         if (statusText) statusText.textContent = 'Syncing...';
-        connectBtn.textContent = 'Disconnect';
-        connectBtn.className = 'driveConnectBtn connected';
+        subtitleEl.textContent = 'Updating local & Supabase backup...';
+        if (syncBtn) syncBtn.disabled = true;
         return;
       }
+
+      if (syncBtn) syncBtn.disabled = false;
 
       if (state === 'failed') {
         badge.className = 'driveStatusBadge failed';
         if (statusText) statusText.textContent = 'Failed';
-        emailEl.textContent = (status && status.lastError) || 'Sync failed — reconnect or retry';
-        connectBtn.textContent = isLinked ? 'Disconnect' : 'Reconnect';
-        connectBtn.className = isLinked ? 'driveConnectBtn connected' : 'driveConnectBtn';
+        subtitleEl.textContent = (status && status.lastError) || 'Sync failed — retry below';
         self.showLastBackup();
         return;
       }
 
-      if (isLinked || state === 'connected') {
-        var savedEmail = (status && status.email) || localStorage.getItem('logit_drive_user_email');
-        var savedName = (status && status.name) || localStorage.getItem('logit_drive_user_name');
-
-        if (savedEmail) {
-          emailEl.textContent = savedEmail;
-          if (savedName && nameEl) nameEl.textContent = savedName;
-        } else {
-          emailEl.textContent = 'Connected';
-        }
-
+      if (state === 'connected') {
         badge.className = 'driveStatusBadge connected';
-        if (statusText) statusText.textContent = 'Connected';
-        connectBtn.textContent = 'Disconnect';
-        connectBtn.className = 'driveConnectBtn connected';
+        if (statusText) statusText.textContent = 'Synced';
+        var countLabel = status && status.moviesCount ? ' (' + status.moviesCount + ' movies)' : '';
+        subtitleEl.textContent = (self._user && self._user.email ? self._user.email : 'Supabase Cloud') + countLabel;
         self.showLastBackup();
-
-        if (!savedEmail && Logit.Drive.isAuthenticated()) {
-          try {
-            var info = await Logit.Drive.getUserInfo();
-            if (info && info.email) {
-              emailEl.textContent = info.email;
-              if (info.name && nameEl) nameEl.textContent = info.name;
-            }
-          } catch (e) {}
-        }
       } else {
         badge.className = 'driveStatusBadge disconnected';
-        if (statusText) statusText.textContent = 'Not Connected';
-        emailEl.textContent = 'No account linked';
-        if (nameEl) nameEl.textContent = 'Google Drive';
-        connectBtn.textContent = 'Connect';
-        connectBtn.className = 'driveConnectBtn';
+        if (statusText) statusText.textContent = 'Local Only';
+        subtitleEl.textContent = 'Saved on device';
       }
     }
 
-    if (Logit.Drive && typeof Logit.Drive.onStatusChange === 'function') {
-      Logit.Drive.onStatusChange(function (st) {
-        updateDriveStatusUI(st);
+    if (Logit.Backup && typeof Logit.Backup.onStatusChange === 'function') {
+      Logit.Backup.onStatusChange(function (st) {
+        updateBackupStatusUI(st);
       });
     } else {
-      updateDriveStatusUI();
+      updateBackupStatusUI();
     }
 
-    if ($('driveConnectBtn'))
-      $('driveConnectBtn').addEventListener('click', async function () {
-        var isLinked = Logit.Drive && (typeof Logit.Drive.isConnected === 'function' ? Logit.Drive.isConnected() : Logit.Drive.isAuthenticated());
-        if (isLinked) {
-          if (confirm('Disconnect Google Drive account?')) {
-            await Logit.Drive.signOut();
-            await updateDriveStatusUI();
-          }
-        } else {
-          try {
-            Logit.Drive.init();
-            await new Promise(function (resolve, reject) {
-              Logit.Drive.requestAuth(resolve, reject, true);
-            });
-            await updateDriveStatusUI();
-          } catch (e) {
-            alert('Failed to connect Google Drive: ' + (e.message || e));
-          }
-        }
+    async function runCloudBackup(triggerBtn) {
+      if (!Logit.Backup) return;
+      if (triggerBtn) triggerBtn.disabled = true;
+      try {
+        var result = await Logit.Backup.backupToCloud({ auto: false });
+        if (result.success) self.updateLastBackup();
+        alert(result.message);
+      } catch (e) {
+        alert('Backup failed: ' + e.message);
+      }
+      if (triggerBtn) triggerBtn.disabled = false;
+      updateBackupStatusUI();
+    }
+
+    if ($('syncBackupBtn'))
+      $('syncBackupBtn').addEventListener('click', function () {
+        runCloudBackup($('syncBackupBtn'));
       });
 
-    if ($('driveBackupBtn'))
-      $('driveBackupBtn').addEventListener('click', async function () {
-        var btn = $('driveBackupBtn');
-        var titleEl =
-          btn.querySelector('.driveActionTitle') || btn.querySelector('span');
-        var subEl = btn.querySelector('.driveActionSub');
-        btn.disabled = true;
-        if (titleEl) titleEl.textContent = 'Connecting...';
-        try {
-          Logit.Drive.init();
-          await new Promise(function (resolve, reject) {
-            Logit.Drive.requestAuth(resolve, reject);
-          });
-          await updateDriveStatusUI();
-          if (titleEl) titleEl.textContent = 'Backing up...';
-          if (subEl) subEl.textContent = 'Uploading to Google Drive...';
-          var result = await Logit.Drive.backup();
-          if (result.success) self.updateLastBackup();
-          alert(result.message);
-        } catch (e) {
-          alert('Backup failed: ' + e.message);
-        }
-        btn.disabled = false;
-        if (titleEl) titleEl.textContent = 'Backup to Drive';
-        if (subEl) subEl.textContent = 'Save movies & settings';
-        await updateDriveStatusUI();
+    if ($('cloudBackupBtn'))
+      $('cloudBackupBtn').addEventListener('click', function () {
+        runCloudBackup($('cloudBackupBtn'));
       });
 
-    if ($('driveRestoreBtn'))
-      $('driveRestoreBtn').addEventListener('click', async function () {
-        if (
-          !confirm(
-            'Restore will add movies from your Google Drive backup. Continue?'
-          )
-        )
-          return;
-        var btn = $('driveRestoreBtn');
-        var titleEl =
-          btn.querySelector('.driveActionTitle') || btn.querySelector('span');
-        var subEl = btn.querySelector('.driveActionSub');
+    if ($('cloudRestoreBtn'))
+      $('cloudRestoreBtn').addEventListener('click', async function () {
+        if (!Logit.Backup) return;
+        if (!confirm('Restore movies & settings from your Supabase backup snapshot?')) return;
+        var btn = $('cloudRestoreBtn');
         btn.disabled = true;
-        if (titleEl) titleEl.textContent = 'Connecting...';
         try {
-          Logit.Drive.init();
-          await new Promise(function (resolve, reject) {
-            Logit.Drive.requestAuth(resolve, reject);
-          });
-          await updateDriveStatusUI();
-          if (titleEl) titleEl.textContent = 'Restoring...';
-          if (subEl) subEl.textContent = 'Downloading cloud backup...';
-          var result = await Logit.Drive.restore();
+          var result = await Logit.Backup.restoreFromCloud();
           alert(result.message);
           if (result.success) location.reload();
         } catch (e) {
           alert('Restore failed: ' + e.message);
         }
         btn.disabled = false;
-        if (titleEl) titleEl.textContent = 'Restore from Drive';
-        if (subEl) subEl.textContent = 'Load latest cloud backup';
-        await updateDriveStatusUI();
       });
+
+    if ($('localBackupBtn'))
+      $('localBackupBtn').addEventListener('click', async function () {
+        if (!Logit.Backup) return;
+        var btn = $('localBackupBtn');
+        btn.disabled = true;
+        try {
+          var result = await Logit.Backup.backupToFile();
+          if (result.success) self.updateLastBackup();
+          alert(result.message);
+        } catch (e) {
+          alert('Local backup failed: ' + e.message);
+        }
+        btn.disabled = false;
+      });
+
+    if ($('localRestoreBtn') && $('localBackupFileInput')) {
+      $('localRestoreBtn').addEventListener('click', function () {
+        $('localBackupFileInput').value = '';
+        $('localBackupFileInput').click();
+      });
+
+      $('localBackupFileInput').addEventListener('change', function (e) {
+        var file = e.target.files && e.target.files[0];
+        if (!file || !Logit.Backup) return;
+        if (!confirm('Restore movies & settings from "' + file.name + '"?')) return;
+        var reader = new FileReader();
+        reader.onload = async function (ev) {
+          var res = await Logit.Backup.restoreFromPayload(ev.target.result);
+          alert(res.message);
+          if (res.success) location.reload();
+        };
+        reader.readAsText(file);
+      });
+    }
 
     // Import / Export
     if ($('exportBtn'))
@@ -1467,12 +1427,13 @@ Logit.ProfilePage = {
       // 1. Delete user data across all tables
       await client.from('movies').delete().eq('user_id', userId);
       await client.from('pending_movies').delete().eq('user_id', userId);
+      await client.from('user_backups').delete().eq('user_id', userId);
       await client.from('settings').delete().eq('user_id', userId);
       await client.from('users').delete().eq('id', userId);
 
-      // 2. Disconnect Google Drive if linked
-      if (Logit.Drive && typeof Logit.Drive.signOut === 'function') {
-        Logit.Drive.signOut();
+      // 2. Clear local backup state
+      if (Logit.Backup && typeof Logit.Backup.clearSessionState === 'function') {
+        Logit.Backup.clearSessionState();
       }
 
       // 3. Clear local storage

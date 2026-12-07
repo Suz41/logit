@@ -6,7 +6,7 @@
  * - API & Authentication: Always network; never cache sensitive credentials or tokens.
  */
 
-const CACHE_NAME = 'logit-v4';
+const CACHE_NAME = 'logit-v5';
 
 const APP_SHELL = [
   './',
@@ -41,7 +41,7 @@ const APP_SHELL = [
   './js/storage.js',
   './js/supabase.js',
   './js/auth.js',
-  './js/drive.js',
+  './js/backup.js',
   './js/export.js',
   './js/import.js',
   './js/parser.js',
@@ -91,9 +91,7 @@ self.addEventListener('fetch', (event) => {
   if (
     req.method !== 'GET' ||
     url.pathname.startsWith('/api/') ||
-    url.hostname.includes('supabase.co') ||
-    url.hostname.includes('googleapis.com') ||
-    url.hostname.includes('accounts.google.com')
+    url.hostname.includes('supabase.co')
   ) {
     return;
   }

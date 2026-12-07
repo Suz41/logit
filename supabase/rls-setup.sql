@@ -9,7 +9,7 @@ ALTER TABLE IF EXISTS public.movies ENABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.settings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.pending_movies ENABLE ROW LEVEL SECURITY;
-ALTER TABLE IF EXISTS public.user_drive_tokens ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS public.user_backups ENABLE ROW LEVEL SECURITY;
 
 -- 2. Movies Policies
 DO $$
@@ -84,16 +84,21 @@ BEGIN
   END IF;
 END $$;
 
--- 6. Google Drive Encrypted Tokens Policies (Server-only access via Edge Function service_role)
+-- 6. User Backups Policies (Strict owner isolation)
 DO $$
 BEGIN
-  IF to_regclass('public.user_drive_tokens') IS NOT NULL THEN
-    DROP POLICY IF EXISTS "Deny client access to drive tokens" ON public.user_drive_tokens;
-    CREATE POLICY "Deny client access to drive tokens"
-      ON public.user_drive_tokens
-      FOR ALL
-      USING (false)
-      WITH CHECK (false);
+  IF to_regclass('public.user_backups') IS NOT NULL THEN
+    DROP POLICY IF EXISTS "Users can view own backup" ON public.user_backups;
+    CREATE POLICY "Users can view own backup" ON public.user_backups FOR SELECT USING (auth.uid() = user_id);
+
+    DROP POLICY IF EXISTS "Users can insert own backup" ON public.user_backups;
+    CREATE POLICY "Users can insert own backup" ON public.user_backups FOR INSERT WITH CHECK (auth.uid() = user_id);
+
+    DROP POLICY IF EXISTS "Users can update own backup" ON public.user_backups;
+    CREATE POLICY "Users can update own backup" ON public.user_backups FOR UPDATE USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
+
+    DROP POLICY IF EXISTS "Users can delete own backup" ON public.user_backups;
+    CREATE POLICY "Users can delete own backup" ON public.user_backups FOR DELETE USING (auth.uid() = user_id);
   END IF;
 END $$;
 

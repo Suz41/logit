@@ -10,7 +10,7 @@ All database scripts in `supabase/` are idempotent and pre-check preconditions b
 
 ### Fresh Supabase Project (New Deployment)
 1. Run [`supabase/schema.sql`](../supabase/schema.sql) in the Supabase SQL Editor.
-   This creates all 5 tables (`users`, `movies`, `settings`, `pending_movies`, `user_drive_tokens`), constraints, unique indexes, hardened RLS policies, and the boolean-only `check_username_available()` RPC.
+   This creates all 5 tables (`users`, `movies`, `settings`, `pending_movies`, `user_backups`), constraints, unique indexes, hardened RLS policies, and the boolean-only `check_username_available()` RPC.
 
 ### Existing Production Database Upgrade (Strict Execution Order)
 
@@ -20,9 +20,9 @@ All database scripts in `supabase/` are idempotent and pre-check preconditions b
 | Step | Script File | Purpose |
 |---|---|---|
 | **Step 1** | [`supabase/username-uniqueness-migration.sql`](../supabase/username-uniqueness-migration.sql) | Pre-flight duplicate & length check -> normalize usernames -> create `idx_users_username_ci_unique` BEFORE dropping `idx_users_username` -> revoke & drop `get_email_for_username()` -> harden `check_username_available()` |
-| **Step 2** | [`supabase/migrations.sql`](../supabase/migrations.sql) | Movies/settings constraints, table/column guards, performance indexes, and `pending_movies` table |
-| **Step 3** | [`supabase/rls-setup.sql`](../supabase/rls-setup.sql) | Hardened RLS policies across all tables (`auth.uid()` ownership + client denial on `user_drive_tokens`), revoke/drop `get_email_for_username()`, boolean-only `check_username_available()` |
-| **Step 4** | [`supabase/drive-tokens-migration.sql`](../supabase/drive-tokens-migration.sql) | Server-only `user_drive_tokens` table for AES-256-GCM encrypted Google OAuth refresh tokens |
+| **Step 2** | [`supabase/migrations.sql`](../supabase/migrations.sql) | Movies/settings/backups constraints, table/column guards, performance indexes, and `pending_movies` / `user_backups` tables |
+| **Step 3** | [`supabase/rls-setup.sql`](../supabase/rls-setup.sql) | Hardened RLS policies across all tables (`auth.uid()` ownership), revoke/drop `get_email_for_username()`, boolean-only `check_username_available()` |
+| **Step 4** | [`supabase/user-backups-migration.sql`](../supabase/user-backups-migration.sql) | Owner-scoped `user_backups` snapshots table + cleans up empty legacy `user_drive_tokens` table if present |
 
 ---
 
@@ -63,7 +63,7 @@ Run these in the Supabase SQL Editor after completing the migration steps:
 SELECT tablename, rowsecurity
 FROM pg_tables
 WHERE schemaname = 'public'
-  AND tablename IN ('movies', 'settings', 'users', 'pending_movies', 'user_drive_tokens');
+  AND tablename IN ('movies', 'settings', 'users', 'pending_movies', 'user_backups');
 
 -- 2. Verify case-insensitive username unique index replaced legacy index
 SELECT indexname, indexdef

@@ -109,5 +109,19 @@ CREATE INDEX IF NOT EXISTS idx_pending_movies_user_status ON public.pending_movi
 CREATE INDEX IF NOT EXISTS idx_pending_movies_user_created ON public.pending_movies (user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_pending_movies_user_tmdb ON public.pending_movies (user_id, tmdb_id);
 
+-- ============================================================
+-- 4. User Backups (Local + Supabase Cloud Snapshots)
+-- ============================================================
+CREATE TABLE IF NOT EXISTS public.user_backups (
+  user_id UUID PRIMARY KEY REFERENCES auth.users (id) ON DELETE CASCADE,
+  backup_version INTEGER NOT NULL DEFAULT 2,
+  movies_count INTEGER NOT NULL DEFAULT 0,
+  backup_data JSONB NOT NULL,
+  created_at TIMESTAMPTZ DEFAULT now(),
+  updated_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_backups_updated ON public.user_backups (updated_at DESC);
+
 -- NOTE: Username case-insensitive uniqueness is enforced separately in
 -- supabase/username-uniqueness-migration.sql after pre-flight duplicate checks.

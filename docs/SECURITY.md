@@ -41,22 +41,12 @@ ALTER TABLE pending_movies ENABLE ROW LEVEL SECURITY;
 
 ---
 
-## 3. Google OAuth & Drive Security (Remediation of F-12)
+## 3. Local & Supabase Cloud Backup Security
 
-### Least-Privilege Scope
-- **Previous Configuration**: Full `https://www.googleapis.com/auth/drive` scope, which requested unrestricted access to all files in the user's entire Google Drive.
-- **Hardened Configuration**:
-  ```javascript
-  _SCOPE: 'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile'
-  ```
-  `drive.file` only grants Log!t permission to view and manage files that Log!t itself created or that the user specifically opened with Log!t. Log!t cannot view or alter other personal files or documents in the user's Drive.
-
-### Token Management & Disconnect
-- Short-lived Google access tokens are kept **strictly in JS memory** — never persisted in `localStorage` or `sessionStorage`.
-- Long-lived Google OAuth refresh tokens are stored exclusively server-side in `user_drive_tokens` encrypted with AES-256-GCM by Supabase Edge Functions (`google-drive-auth`, `google-drive-token`, `google-drive-disconnect`), protected by RLS `USING (false)` denying all direct client table access.
-- Auto-backups run automatically after library/settings edits while Log!t is open, and reopening Log!t restores authorization automatically via `google-drive-token` when connected. (Browser-based syncing does not run when the browser is completely closed.)
-- When a user signs out of Log!t or disconnects Drive:
-  - `Logit.Drive.signOut()` invokes `google-drive-disconnect` to revoke the refresh token with Google and delete the user's server-side row, revokes any in-memory access token via GIS, and clears in-memory state + non-secret UI metadata.
+### Owner-Scoped Storage & Clean Sign-Out
+- Backups live strictly inside the user's Supabase database (`public.user_backups` protected by `auth.uid() = user_id` RLS policies) and per-account device storage (`logit_local_backup_<user_id>`), plus user-initiated local `.json` file exports/imports.
+- No third-party OAuth tokens (`drive.file` or refresh tokens) are collected or stored in browser storage or server tables.
+- When a user signs out, Log!t clears session backup state and scrubs any legacy third-party token keys to prevent cross-account data leaks on shared devices.
 
 ---
 
