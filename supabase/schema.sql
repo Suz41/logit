@@ -58,6 +58,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_ci_unique
   WHERE username IS NOT NULL AND trim(username) <> '';
 
 DROP INDEX IF EXISTS idx_users_username;
+ALTER TABLE public.users DROP CONSTRAINT IF EXISTS users_username_key;
 
 DO $$
 BEGIN
@@ -113,7 +114,7 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_rating_range') THEN
     ALTER TABLE public.movies
       ADD CONSTRAINT chk_rating_range
-      CHECK (r IS NULL OR (r ~ '^[0-9]+(\.[0-9]+)?$' AND CAST(r AS numeric) >= 0.5 AND CAST(r AS numeric) <= 5.0));
+      CHECK (r IS NULL OR (CAST(r AS text) ~ '^[0-9]+(\.[0-9]+)?$' AND CAST(r AS numeric) >= 0.5 AND CAST(r AS numeric) <= 5.0));
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_runtime_positive') THEN
@@ -125,7 +126,7 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_year_range') THEN
     ALTER TABLE public.movies
       ADD CONSTRAINT chk_year_range
-      CHECK (yr IS NULL OR (yr ~ '^[0-9]{4}$' AND CAST(yr AS integer) >= 1880 AND CAST(yr AS integer) <= 2100));
+      CHECK (yr IS NULL OR (CAST(yr AS text) ~ '^[0-9]{4}$' AND CAST(yr AS integer) >= 1880 AND CAST(yr AS integer) <= 2100));
   END IF;
 END $$;
 

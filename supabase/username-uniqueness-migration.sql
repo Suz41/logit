@@ -71,12 +71,13 @@ SET username = lower(trim(username))
 WHERE username IS NOT NULL
   AND username <> lower(trim(username));
 
--- 3. Create replacement case-insensitive unique index BEFORE dropping legacy index
+-- 3. Create replacement case-insensitive unique index BEFORE dropping legacy index/constraint
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_ci_unique
   ON public.users (lower(trim(username)))
   WHERE username IS NOT NULL AND trim(username) <> '';
 
 DROP INDEX IF EXISTS idx_users_username;
+ALTER TABLE public.users DROP CONSTRAINT IF EXISTS users_username_key;
 
 -- 4. Enforce username length bounds at database level (idempotent)
 DO $$

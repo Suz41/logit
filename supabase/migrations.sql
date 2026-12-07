@@ -39,7 +39,7 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_rating_range') THEN
     ALTER TABLE public.movies
       ADD CONSTRAINT chk_rating_range
-      CHECK (r IS NULL OR (r ~ '^[0-9]+(\.[0-9]+)?$' AND CAST(r AS numeric) >= 0.5 AND CAST(r AS numeric) <= 5.0));
+      CHECK (r IS NULL OR (CAST(r AS text) ~ '^[0-9]+(\.[0-9]+)?$' AND CAST(r AS numeric) >= 0.5 AND CAST(r AS numeric) <= 5.0));
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_runtime_positive') THEN
@@ -51,14 +51,27 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_year_range') THEN
     ALTER TABLE public.movies
       ADD CONSTRAINT chk_year_range
-      CHECK (yr IS NULL OR (yr ~ '^[0-9]{4}$' AND CAST(yr AS integer) >= 1880 AND CAST(yr AS integer) <= 2100));
+      CHECK (yr IS NULL OR (CAST(yr AS text) ~ '^[0-9]{4}$' AND CAST(yr AS integer) >= 1880 AND CAST(yr AS integer) <= 2100));
   END IF;
 END $$;
 
--- Prevent duplicate movies for the same user by tmdb_id (unless rewatch)
-CREATE UNIQUE INDEX IF NOT EXISTS idx_movies_user_tmdb_unique
-  ON public.movies (user_id, tmdb_id)
-  WHERE tmdb_id IS NOT NULL AND tmdb_id != '' AND (w IS NULL OR w NOT LIKE 'Rewatch%');
+-- Prevent duplicate movies for the same user by tmdb_id (unless rewatch), handling text or integer tmdb_id
+DO $$
+DECLARE
+  tmdb_type text;
+BEGIN
+  SELECT data_type INTO tmdb_type
+  FROM information_schema.columns
+  WHERE table_schema = 'public' AND table_name = 'movies' AND column_name = 'tmdb_id';
+
+  IF NOT EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'idx_movies_user_tmdb_unique') THEN
+    IF tmdb_type IN ('text', 'character varying', 'character') THEN
+      EXECUTE 'CREATE UNIQUE INDEX idx_movies_user_tmdb_unique ON public.movies (user_id, tmdb_id) WHERE tmdb_id IS NOT NULL AND tmdb_id <> '''' AND (w IS NULL OR w NOT LIKE ''Rewatch%'')';
+    ELSIF tmdb_type IS NOT NULL THEN
+      EXECUTE 'CREATE UNIQUE INDEX idx_movies_user_tmdb_unique ON public.movies (user_id, tmdb_id) WHERE tmdb_id IS NOT NULL AND (w IS NULL OR w NOT LIKE ''Rewatch%'')';
+    END IF;
+  END IF;
+END $$;
 
 -- ============================================================
 -- 2. Settings Indexes & Constraints
