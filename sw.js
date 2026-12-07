@@ -6,7 +6,7 @@
  * - API & Authentication: Always network; never cache sensitive credentials or tokens.
  */
 
-const CACHE_NAME = 'logit-v5';
+const CACHE_NAME = 'logit-v6';
 
 const APP_SHELL = [
   './',
@@ -87,11 +87,11 @@ self.addEventListener('fetch', (event) => {
   const req = event.request;
   const url = new URL(req.url);
 
-  // 1. Never cache non-GET requests or external API calls with private auth/data
+  // 1. Only intercept same-origin GET requests; never proxy external CDN images/APIs through SW
   if (
     req.method !== 'GET' ||
-    url.pathname.startsWith('/api/') ||
-    url.hostname.includes('supabase.co')
+    url.origin !== self.location.origin ||
+    url.pathname.startsWith('/api/')
   ) {
     return;
   }
@@ -117,21 +117,15 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 3. Static assets: Cache-first, fallback to network
+  // 3. Same-origin static assets: Cache-first without spamming redundant background fetches
   event.respondWith(
     caches.match(req).then((cachedResponse) => {
       if (cachedResponse) {
-        // Return cached immediately, fetch in background to refresh cache
-        fetch(req).then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
-            caches.open(CACHE_NAME).then((cache) => cache.put(req, networkResponse));
-          }
-        }).catch(() => {/* offline */});
         return cachedResponse;
       }
 
       return fetch(req).then((networkResponse) => {
-        if (networkResponse && networkResponse.status === 200 && url.origin === self.location.origin) {
+        if (networkResponse && networkResponse.status === 200) {
           const copy = networkResponse.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
         }

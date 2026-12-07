@@ -694,7 +694,7 @@ Logit.PendingPage = {
     sheet.innerHTML = `
       <div class="sheetBg" aria-hidden="true"></div>
       <div class="sheet">
-        <img src="${Logit.Utils.esc(Logit.Utils.img(detail.poster_path))}" onerror="Logit.Utils.handleImgError(this)" alt="${Logit.Utils.esc(detail.title)} poster">
+        <img src="${Logit.Utils.esc(Logit.Utils.img(detail.poster_path, 'w342'))}" decoding="async" onerror="Logit.Utils.handleImgError(this)" alt="${Logit.Utils.esc(detail.title)} poster">
         <h3>${Logit.Utils.esc(detail.title)} <span style="font-weight:400;color:#888;">(${(detail.release_date || '').slice(0, 4)})</span></h3>
         
         <div style="width:100%; display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">

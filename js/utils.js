@@ -1,4 +1,14 @@
-window.Logit = window.Logit || {};
+if (typeof window !== 'undefined') {
+  window.Logit = window.Logit || {};
+} else if (typeof global !== 'undefined') {
+  global.Logit = global.Logit || {};
+}
+var Logit =
+  typeof window !== 'undefined'
+    ? window.Logit
+    : typeof global !== 'undefined'
+      ? global.Logit
+      : {};
 
 Logit.Utils = {
   /** @param {string} id @returns {HTMLElement|null} */
@@ -17,6 +27,8 @@ Logit.Utils = {
   },
 
   _directTmdbBlocked: false,
+  _directErrorCount: 0,
+  _directSuccessCount: 0,
 
   /**
    * Transforms an image URL into a proxied URL
@@ -52,25 +64,30 @@ Logit.Utils = {
       return '/api/proxy?url=' + encodeURIComponent(url);
     }
 
-    // Default fast Cloudflare-backed proxy: wsrv.nl (supports HTTPS, CORS, caching, strips referer)
-    return 'https://wsrv.nl/?url=' + encodeURIComponent(url);
+    // Default fast Cloudflare-backed proxy: wsrv.nl with capped width & webp for speed/memory
+    return 'https://wsrv.nl/?url=' + encodeURIComponent(url) + '&w=500&q=82&output=webp';
   },
 
   /**
-   * Generates poster/photo URLs with proxy and fallback intelligence
+   * Generates poster/photo URLs with proxy and size intelligence.
+   * Defaults to 'w342' (never 4K 'original') so mobile grids stay fast and low-memory.
    * @param {string} path TMDB relative path or full URL
-   * @param {string} [size] e.g. 'w185', 'w342', 'w500', 'w780', 'original'
+   * @param {string} [size='w342'] e.g. 'w185', 'w342', 'w500', 'w780', 'original'
    * @returns {string}
    */
   img(path, size) {
     if (!path) return '';
     if (path.startsWith('data:') || path.startsWith('blob:')) return path;
 
-    const targetSize = size || 'original';
+    const targetSize = size || 'w342';
     let fullUrl = '';
 
     if (/^https?:\/\//i.test(path)) {
       fullUrl = path;
+      // Downscale pre-stored /t/p/original/ TMDB URLs when a lighter size is requested
+      if (targetSize !== 'original' && fullUrl.indexOf('image.tmdb.org/t/p/') !== -1) {
+        fullUrl = fullUrl.replace(/\/t\/p\/(?:original|w\d+)\//, '/t/p/' + targetSize + '/');
+      }
     } else {
       const cleanPath = path.startsWith('/') ? path : '/' + path;
       fullUrl = 'https://image.tmdb.org/t/p/' + targetSize + cleanPath;
@@ -94,16 +111,27 @@ Logit.Utils = {
   },
 
   /**
+   * Mark a direct image load as successful so transient blips don't misclassify TMDB as blocked.
+   * @param {HTMLImageElement} imgEl
+   */
+  handleImgLoad(imgEl) {
+    if (imgEl && imgEl.src && imgEl.src.indexOf('image.tmdb.org') !== -1) {
+      this._directSuccessCount++;
+      this._directTmdbBlocked = false;
+    }
+  },
+
+  /**
    * Resilient error handler for <img> elements displaying TMDB posters/photos.
    * Seamlessly falls back to Cloudflare/wsrv proxy or local proxy when direct TMDB is blocked.
    * @param {HTMLImageElement|Event} target
    */
   handleImgError(target) {
     const imgEl = target && target.target ? target.target : target;
-    if (!imgEl || !(imgEl instanceof HTMLElement)) return;
+    if (!imgEl || (typeof HTMLElement !== 'undefined' && !(imgEl instanceof HTMLElement))) return;
 
     const currentSrc = imgEl.src || '';
-    if (currentSrc.startsWith('data:image/svg')) return;
+    if (currentSrc.startsWith('data:image/')) return;
 
     const originalSrc =
       (imgEl.getAttribute && imgEl.getAttribute('data-original-src')) ||
@@ -113,9 +141,12 @@ Logit.Utils = {
       10
     );
 
-    // If an image failed on direct image.tmdb.org, remember for future images in this session
+    // Only treat direct TMDB as network-blocked after repeated failures without any direct success
     if (currentSrc.indexOf('image.tmdb.org') !== -1) {
-      Logit.Utils._directTmdbBlocked = true;
+      Logit.Utils._directErrorCount++;
+      if (Logit.Utils._directErrorCount >= 4 && Logit.Utils._directSuccessCount === 0) {
+        Logit.Utils._directTmdbBlocked = true;
+      }
     }
 
     if (attempt === 0) {
@@ -206,6 +237,8 @@ Logit.Utils = {
     var imgEl = document.createElement('img');
     imgEl.src = imgUrl;
     imgEl.alt = name;
+    imgEl.loading = 'lazy';
+    imgEl.decoding = 'async';
     imgEl.onerror = function () {
       Logit.Utils.handleImgError(this);
     };
@@ -328,4 +361,8 @@ Logit.Utils = {
 
 if (typeof window !== 'undefined') {
   Logit.Utils.registerServiceWorker();
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = Logit.Utils;
 }

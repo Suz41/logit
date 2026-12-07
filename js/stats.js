@@ -81,7 +81,7 @@ Logit.StatsPage = {
           : await (await fetch(url)).json();
         const path = data && data.results && data.results[0] && data.results[0].logo_path;
         return path
-          ? Logit.Utils.img(path, 'original')
+          ? Logit.Utils.img(path, 'w185')
           : 'https://placehold.co/80x80/111/666?text=%20';
       } catch (e) {
         return 'https://placehold.co/80x80/111/666?text=%20';

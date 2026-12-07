@@ -422,6 +422,10 @@ async function runAllTests() {
       assert.strictEqual(savedList[0].metadata.title, 'Dune: Part Two');
       assert.strictEqual(savedList[0].is_rewatch, true);
     } finally {
+      if (global.Logit && global.Logit.Storage && global.Logit.Storage._autoBackupTimer) {
+        clearTimeout(global.Logit.Storage._autoBackupTimer);
+        global.Logit.Storage._autoBackupTimer = null;
+      }
       global.localStorage = prevLS;
       restoreNav();
       global.Logit.Auth = prevAuth;
@@ -815,6 +819,10 @@ async function runAllTests() {
       assert.strictEqual(savedRows[1].r, null);
       assert.strictEqual(savedRows[2].r, '4.5');
     } finally {
+      if (global.Logit && global.Logit.Storage && global.Logit.Storage._autoBackupTimer) {
+        clearTimeout(global.Logit.Storage._autoBackupTimer);
+        global.Logit.Storage._autoBackupTimer = null;
+      }
       global.localStorage = prevLS;
       restoreNav();
       global.Logit.Auth = prevAuth;
@@ -1074,6 +1082,10 @@ async function runAllTests() {
       assert.strictEqual(recovered.r, null);
       assert.strictEqual(cloudPendingStatus, 'completed');
     } finally {
+      if (global.Logit && global.Logit.Storage && global.Logit.Storage._autoBackupTimer) {
+        clearTimeout(global.Logit.Storage._autoBackupTimer);
+        global.Logit.Storage._autoBackupTimer = null;
+      }
       global.localStorage = prevLS;
       restoreNav();
       global.Logit.Auth = prevAuth;
@@ -1128,6 +1140,10 @@ async function runAllTests() {
       assert.strictEqual(resB.movies.length, 1);
       assert.strictEqual(resB.movies[0].t, 'Movie B');
     } finally {
+      if (global.Logit && global.Logit.Storage && global.Logit.Storage._autoBackupTimer) {
+        clearTimeout(global.Logit.Storage._autoBackupTimer);
+        global.Logit.Storage._autoBackupTimer = null;
+      }
       global.localStorage = prevLS;
       global.Logit.Auth = prevAuth;
       global.Logit.Supabase = prevSupabase;
@@ -1219,6 +1235,10 @@ async function runAllTests() {
       assert.ok(/email/i.test(unavailRes.error));
       assert.strictEqual(rpcCalled, false);
     } finally {
+      if (global.Logit && global.Logit.Storage && global.Logit.Storage._autoBackupTimer) {
+        clearTimeout(global.Logit.Storage._autoBackupTimer);
+        global.Logit.Storage._autoBackupTimer = null;
+      }
       global.localStorage = prevLS;
       global.fetch = prevFetch;
       global.Logit.Supabase = prevSupabase;
@@ -1392,12 +1412,56 @@ async function runAllTests() {
       assert.strictEqual(saveErr.movieSaved, false);
       assert.strictEqual(saveErr.stage, 'movie_save');
     } finally {
+      if (global.Logit && global.Logit.Storage && global.Logit.Storage._autoBackupTimer) {
+        clearTimeout(global.Logit.Storage._autoBackupTimer);
+        global.Logit.Storage._autoBackupTimer = null;
+      }
       global.localStorage = prevLS;
       restoreNav();
       global.Logit.Auth = prevAuth;
       global.Logit.Storage = prevStorage;
       global.Logit.MovieFactory = prevFactory;
     }
+  });
+
+  test('Image utilities default to w342, downscale pre-stored original TMDB URLs, and avoid premature proxy lockout', () => {
+    const Utils = require('../js/utils.js');
+    Utils._directTmdbBlocked = false;
+    Utils._directErrorCount = 0;
+    Utils._directSuccessCount = 0;
+
+    // Default size must be w342 (never heavy 4K 'original')
+    assert.strictEqual(Utils.img('/abc.jpg'), 'https://image.tmdb.org/t/p/w342/abc.jpg');
+    assert.strictEqual(Utils.img('/abc.jpg', 'w185'), 'https://image.tmdb.org/t/p/w185/abc.jpg');
+
+    // Stored full original URLs downscale automatically unless 'original' is explicitly requested
+    assert.strictEqual(
+      Utils.img('https://image.tmdb.org/t/p/original/abc.jpg'),
+      'https://image.tmdb.org/t/p/w342/abc.jpg'
+    );
+    assert.strictEqual(
+      Utils.img('https://image.tmdb.org/t/p/original/abc.jpg', 'w185'),
+      'https://image.tmdb.org/t/p/w185/abc.jpg'
+    );
+    assert.strictEqual(
+      Utils.img('https://image.tmdb.org/t/p/original/abc.jpg', 'original'),
+      'https://image.tmdb.org/t/p/original/abc.jpg'
+    );
+
+    // Single transient image error must NOT permanently flip _directTmdbBlocked
+    const fakeImg = {
+      src: 'https://image.tmdb.org/t/p/w342/fail1.jpg',
+      attrs: {},
+      getAttribute(k) { return this.attrs[k] || null; },
+      setAttribute(k, v) { this.attrs[k] = String(v); }
+    };
+    Utils.handleImgError(fakeImg);
+    assert.strictEqual(Utils._directTmdbBlocked, false);
+    assert.ok(fakeImg.src.includes('wsrv.nl') && fakeImg.src.includes('w=500'));
+
+    // Service worker skips cross-origin image fetches cleanly
+    const swCode = fs.readFileSync('sw.js', 'utf8');
+    assert.ok(swCode.includes('url.origin !== self.location.origin'));
   });
 
   console.log('\n====================================================');

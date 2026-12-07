@@ -628,11 +628,10 @@ body.no-scroll {
   background-size: cover;
   background-position: center;
   opacity: 0;
-  filter: blur(60px) saturate(1.2);
-  transform: scale(1.2) translateZ(0);
+  filter: blur(18px) saturate(1.15);
+  transform: scale(1.1);
   transition: opacity 0.4s ease;
   pointer-events: none;
-  will-change: opacity;
 }
 .posterBg.active {
   opacity: 0.2;
@@ -665,7 +664,7 @@ body.no-scroll {
 
 @media (max-width: 768px) {
   .posterBg {
-    filter: blur(20px) saturate(1.1);
+    filter: blur(10px) saturate(1.1);
   }
 }
 

@@ -1,9 +1,16 @@
 window.Logit = window.Logit || {};
 
 Logit.PosterCycle = {
+  _timer: null,
+
   start(movies, showName) {
     var posterBg = document.getElementById('posterBg');
     if (!posterBg || !movies || movies.length === 0) return;
+
+    if (this._timer) {
+      clearInterval(this._timer);
+      this._timer = null;
+    }
 
     var withPoster = movies.filter(function (m) {
       return m.sp;
@@ -12,6 +19,8 @@ Logit.PosterCycle = {
 
     var nameLabel = null;
     if (showName) {
+      var existingLabel = document.querySelector('.posterBgName');
+      if (existingLabel) existingLabel.remove();
       nameLabel = document.createElement('div');
       nameLabel.className = 'posterBgName';
       nameLabel.innerHTML =
@@ -20,9 +29,10 @@ Logit.PosterCycle = {
     }
 
     function cycle() {
+      if (typeof document !== 'undefined' && document.hidden) return;
       var random = withPoster[Math.floor(Math.random() * withPoster.length)];
-      posterBg.style.backgroundImage =
-        'url(' + Logit.Utils.img(random.sp) + ')';
+      var bgUrl = Logit.Utils.img(random.sp, 'w185');
+      posterBg.style.backgroundImage = 'url(' + bgUrl + ')';
       posterBg.classList.add('active');
       if (nameLabel) {
         nameLabel.querySelector('.posterBgTitle').textContent = random.t || '';
@@ -40,6 +50,6 @@ Logit.PosterCycle = {
     }
 
     cycle();
-    setInterval(cycle, 10000);
+    this._timer = setInterval(cycle, 20000);
   }
 };

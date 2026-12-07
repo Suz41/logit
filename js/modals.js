@@ -37,8 +37,8 @@ Logit.Modals = {
       '<div class="sheetBg" aria-hidden="true"></div>' +
       '<div class="sheet">' +
       '<img src="' +
-      Logit.Utils.esc(Logit.Utils.img(movie.poster_path)) +
-      '" onerror="Logit.Utils.handleImgError(this)" alt="' +
+      Logit.Utils.esc(Logit.Utils.img(movie.poster_path, 'w342')) +
+      '" decoding="async" onerror="Logit.Utils.handleImgError(this)" alt="' +
       Logit.Utils.esc(movie.title) +
       ' poster">' +
       '<h3>' +
@@ -135,12 +135,13 @@ Logit.Modals = {
 
     var posterBg = document.getElementById('posterBgModal');
     if (posterBg && movie.sp) {
-      posterBg.style.backgroundImage = 'url(' + Logit.Utils.img(movie.sp) + ')';
+      posterBg.style.backgroundImage = 'url(' + Logit.Utils.img(movie.sp, 'w185') + ')';
       posterBg.classList.add('active');
     }
 
     var posterEl = $('mPoster');
-    posterEl.src = Logit.Utils.esc(Logit.Utils.img(movie.sp));
+    posterEl.decoding = 'async';
+    posterEl.src = Logit.Utils.esc(Logit.Utils.img(movie.sp, 'w500'));
     posterEl.onerror = Logit.Modals._handleImgError;
     $('mTitle').textContent = movie.t || 'Unknown Title';
     $('mRating').textContent =

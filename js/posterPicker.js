@@ -85,8 +85,9 @@ Logit.PosterPicker = {
       card.setAttribute('aria-label', 'Select poster in ' + p.l);
 
       var imgEl = document.createElement('img');
-      imgEl.src = Logit.Utils.esc(Logit.Utils.img(p.u, 'w780'));
+      imgEl.src = Logit.Utils.esc(Logit.Utils.img(p.u, 'w342'));
       imgEl.loading = 'lazy';
+      imgEl.decoding = 'async';
       imgEl.onerror = function () {
         Logit.Utils.handleImgError(this);
       };
