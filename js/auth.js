@@ -310,8 +310,191 @@ Logit.Auth = {
     if (el) el.textContent = msg;
   },
 
-  isGmail(email) {
-    return /^[a-zA-Z0-9._%+-]+@gmail\.com$/i.test((email || '').trim());
+  _TRUSTED_EMAIL_DOMAINS: [
+    'gmail.com',
+    'googlemail.com',
+    'outlook.com',
+    'hotmail.com',
+    'live.com',
+    'msn.com',
+    'yahoo.com',
+    'yahoo.co.in',
+    'yahoo.co.uk',
+    'ymail.com',
+    'icloud.com',
+    'me.com',
+    'mac.com',
+    'proton.me',
+    'protonmail.com',
+    'pm.me'
+  ],
+
+  _DISPOSABLE_EMAIL_DOMAINS: [
+    'tempmail.com',
+    'temp-mail.org',
+    'temp-mail.io',
+    'tempmailo.com',
+    'tempmailaddress.com',
+    'tempmails.net',
+    'tempail.com',
+    'tempinbox.com',
+    'tempr.email',
+    'mailinator.com',
+    'guerrillamail.com',
+    'guerrillamail.info',
+    'guerrillamail.net',
+    'guerrillamailblock.com',
+    'sharklasers.com',
+    'grr.la',
+    'pokemail.net',
+    'yopmail.com',
+    'yopmail.fr',
+    '10minutemail.com',
+    '10minutemail.net',
+    'trashmail.com',
+    'trashmail.net',
+    'getnada.com',
+    'nada.email',
+    'maildrop.cc',
+    'dispostable.com',
+    'mohmal.com',
+    'fakeinbox.com',
+    'fakemail.net',
+    'throwawaymail.com',
+    'emailondeck.com',
+    'burnermail.io',
+    'mailnesia.com',
+    'mintemail.com',
+    'spamgourmet.com',
+    'mytemp.email',
+    'mailcatch.com',
+    'discard.email',
+    'dropmail.me',
+    'moakt.com',
+    'emailfake.com',
+    'tmailor.com',
+    'tmpmail.org',
+    'tmpmail.net',
+    'inboxbear.com',
+    'spambox.us',
+    'binkmail.com',
+    'anonbox.net',
+    'harakirimail.com',
+    'mailnull.com',
+    'mytrashmail.com',
+    'meltmail.com',
+    'incognitomail.org',
+    'wegwerfmail.de',
+    'jetable.org',
+    'filzmail.com',
+    'getairmail.com',
+    'instantemailaddress.com',
+    '1secmail.com',
+    '1secmail.org',
+    '1secmail.net',
+    'crazymailing.com',
+    'emailtemp.org',
+    'mail.tm',
+    'mail.gw'
+  ],
+
+  /**
+   * Check whether a domain belongs to a known disposable or temporary email service.
+   * @param {string} domain
+   * @returns {boolean}
+   */
+  isDisposableEmailDomain(domain) {
+    var clean = String(domain || '').trim().toLowerCase();
+    if (!clean) return false;
+    for (var i = 0; i < this._DISPOSABLE_EMAIL_DOMAINS.length; i++) {
+      var blocked = this._DISPOSABLE_EMAIL_DOMAINS[i];
+      if (clean === blocked || clean.endsWith('.' + blocked)) return true;
+    }
+    return /(tempmail|temp-mail|10minutemail|guerrillamail|mailinator|yopmail|throwaway|trashmail|fakeinbox|fakemail|disposable|burnermail|1secmail)/i.test(
+      clean
+    );
+  },
+
+  /**
+   * Canonicalize an email address for duplicate detection (collapses Gmail/Googlemail
+   * dot-variants and +tag aliases to the underlying mailbox).
+   * @param {string} email
+   * @returns {string}
+   */
+  canonicalizeEmail(email) {
+    var clean = String(email || '').trim().toLowerCase();
+    var atIdx = clean.indexOf('@');
+    if (atIdx <= 0) return clean;
+    var local = clean.slice(0, atIdx);
+    var domain = clean.slice(atIdx + 1);
+    if (domain === 'gmail.com' || domain === 'googlemail.com') {
+      var plusIdx = local.indexOf('+');
+      if (plusIdx !== -1) local = local.slice(0, plusIdx);
+      local = local.replace(/\./g, '');
+      domain = 'gmail.com';
+    }
+    return local + '@' + domain;
+  },
+
+  /**
+   * Validate an email address against format, +alias abuse, disposable/temp-mail domains,
+   * and trusted real email providers.
+   * @param {string} email
+   * @returns {{ valid: boolean, normalized: string, canonical: string, error: string|null }}
+   */
+  validateEmail(email) {
+    var normalized = String(email || '').trim().toLowerCase();
+    if (!normalized || !/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(normalized)) {
+      return { valid: false, normalized: normalized, canonical: normalized, error: 'Enter a valid email address' };
+    }
+    var parts = normalized.split('@');
+    var local = parts[0];
+    var domain = parts[1];
+    if (
+      parts.length !== 2 ||
+      !local ||
+      local.length > 64 ||
+      local.startsWith('.') ||
+      local.endsWith('.') ||
+      local.indexOf('..') !== -1 ||
+      domain.indexOf('..') !== -1
+    ) {
+      return { valid: false, normalized: normalized, canonical: normalized, error: 'Enter a valid email address' };
+    }
+    if (local.indexOf('+') !== -1) {
+      return {
+        valid: false,
+        normalized: normalized,
+        canonical: this.canonicalizeEmail(normalized),
+        error: 'Email aliases with "+" are not allowed'
+      };
+    }
+    if (this.isDisposableEmailDomain(domain)) {
+      return {
+        valid: false,
+        normalized: normalized,
+        canonical: normalized,
+        error: 'Temporary or disposable email addresses are not allowed'
+      };
+    }
+    if (this._TRUSTED_EMAIL_DOMAINS.indexOf(domain) === -1) {
+      return {
+        valid: false,
+        normalized: normalized,
+        canonical: normalized,
+        error: 'Please use a supported email (Gmail, Outlook, Yahoo, iCloud, or Proton)'
+      };
+    }
+    return {
+      valid: true,
+      normalized: normalized,
+      canonical: this.canonicalizeEmail(normalized),
+      error: null
+    };
+  },
+
+  isTrustedEmail(email) {
+    return this.validateEmail(email).valid;
   },
 
   /**
@@ -386,11 +569,12 @@ Logit.Auth = {
     if (!trimmed.includes('@')) {
       return await this.signInWithUsername(trimmed, password.trim(), rememberMe);
     }
-    if (!this.isGmail(trimmed)) {
-      this.setMessage('Only @gmail.com addresses are accepted');
+    var emailCheck = this.validateEmail(trimmed);
+    if (!emailCheck.valid) {
+      this.setMessage(emailCheck.error);
       return;
     }
-    await this.signInWithEmail(trimmed, password.trim(), rememberMe);
+    await this.signInWithEmail(emailCheck.normalized, password.trim(), rememberMe);
   },
 
   /**
@@ -521,16 +705,16 @@ Logit.Auth = {
       this.setMessage(check.error);
       return;
     }
-    email = email.trim();
-    if (!this.isGmail(email)) {
-      this.setMessage('Only @gmail.com addresses are accepted');
+    var emailCheck = this.validateEmail(email);
+    if (!emailCheck.valid) {
+      this.setMessage(emailCheck.error);
       return;
     }
     if (password.length < 6) {
       this.setMessage('Password must be 6+ characters');
       return;
     }
-    await this.signUpWithEmail(email, password.trim(), check.normalized);
+    await this.signUpWithEmail(emailCheck.normalized, password.trim(), check.normalized);
   },
 
   async handleForgotPassword() {
@@ -539,11 +723,12 @@ Logit.Auth = {
       this.setMessage('Enter your email first');
       return;
     }
-    email = email.trim();
-    if (!this.isGmail(email)) {
-      this.setMessage('Only @gmail.com addresses are accepted');
+    var emailCheck = this.validateEmail(email);
+    if (!emailCheck.valid) {
+      this.setMessage(emailCheck.error);
       return;
     }
+    email = emailCheck.normalized;
     var client = Logit.Supabase.getClient();
     if (!client) {
       this.setMessage('Cloud not configured');
@@ -599,6 +784,13 @@ Logit.Auth = {
     var shouldRemember = this._getRememberMeSelection();
     this.setRememberMe(shouldRemember);
 
+    var emailCheck = this.validateEmail(email);
+    if (!emailCheck.valid) {
+      this.setMessage(emailCheck.error);
+      return { success: false, error: emailCheck.error };
+    }
+    var cleanEmail = emailCheck.normalized;
+
     var client = Logit.Supabase.getClient();
     if (!client) {
       this.setMessage('Cloud not configured');
@@ -631,9 +823,22 @@ Logit.Auth = {
     }
 
     try {
+      // Check canonical email uniqueness (blocks duplicate active accounts and Gmail dot variants)
+      var { data: isEmailAvailable, error: emailRpcErr } = await client.rpc('check_email_available', {
+        check_email: cleanEmail
+      });
+      if (!emailRpcErr && isEmailAvailable === false) {
+        this.setMessage('An account with this email already exists');
+        return { success: false, error: 'An account with this email already exists' };
+      }
+    } catch (_) {
+      /* Ignore if check_email_available RPC is not deployed yet; server trigger / auth handles it */
+    }
+
+    try {
       var origin = typeof window !== 'undefined' && window.location ? window.location.origin : '';
       var { data, error } = await client.auth.signUp({
-        email: email,
+        email: cleanEmail,
         password: password,
         options: {
           emailRedirectTo: origin + '/index.html',
@@ -641,11 +846,20 @@ Logit.Auth = {
         }
       });
       if (error) {
-        var msg = error.message && error.message.includes('already')
-          ? 'Email already registered'
-          : error.message;
+        var rawMsg = String(error.message || '');
+        var msg = /already/i.test(rawMsg)
+          ? 'An account with this email already exists'
+          : /temp|disposable|not allowed|trusted/i.test(rawMsg)
+            ? rawMsg
+            : rawMsg || 'Sign-up failed';
         this.setMessage(msg);
         return { success: false, error: msg };
+      }
+
+      // Supabase returns identities=[] without error when email confirmation is enabled and email already exists
+      if (data && data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+        this.setMessage('An account with this email already exists');
+        return { success: false, error: 'An account with this email already exists' };
       }
 
       // If session is immediately active, claim normalized username atomically in DB (DB unique index is authoritative)

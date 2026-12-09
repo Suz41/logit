@@ -1446,24 +1446,65 @@ Logit.ProfilePage = {
     }
 
     try {
-      // 1. Delete user data across all tables
+      var session = await Logit.Supabase.getSession();
+      var accessToken = session && session.access_token ? session.access_token : '';
+      var supabaseUrl =
+        localStorage.getItem('supabase_url') ||
+        (Logit.Supabase && Logit.Supabase._defaults && Logit.Supabase._defaults.url) ||
+        '';
+      var anonKey =
+        localStorage.getItem('supabase_anon_key') ||
+        (Logit.Supabase && Logit.Supabase._defaults && Logit.Supabase._defaults.key) ||
+        '';
+
+      // 1. Delete user data across all application tables
       await client.from('movies').delete().eq('user_id', userId);
       await client.from('pending_movies').delete().eq('user_id', userId);
       await client.from('user_backups').delete().eq('user_id', userId);
       await client.from('settings').delete().eq('user_id', userId);
       await client.from('users').delete().eq('id', userId);
 
-      // 2. Clear local backup state
+      // 2. Purge auth.users record so email & username can be re-registered if desired
+      var authPurged = false;
+      if (supabaseUrl && anonKey && accessToken) {
+        try {
+          var delRes = await fetch(
+            supabaseUrl.replace(/\/+$/, '') + '/functions/v1/delete-user-account',
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                apikey: anonKey,
+                Authorization: 'Bearer ' + accessToken
+              }
+            }
+          );
+          if (delRes.ok) {
+            authPurged = true;
+          }
+        } catch (_) {}
+      }
+
+      if (!authPurged) {
+        try {
+          var { error: rpcDelErr } = await client.rpc('delete_own_account');
+          if (!rpcDelErr) authPurged = true;
+        } catch (_) {}
+      }
+
+      // 3. Clear local backup state
       if (Logit.Backup && typeof Logit.Backup.clearSessionState === 'function') {
         Logit.Backup.clearSessionState();
       }
 
-      // 3. Clear local storage
+      // 4. Clear local storage
       localStorage.clear();
       sessionStorage.clear();
 
-      // 4. Sign out auth session
-      await client.auth.signOut();
+      // 5. Sign out auth session (may already be invalidated by auth.users purge)
+      try {
+        await client.auth.signOut();
+      } catch (_) {}
 
       alert('Your account and all associated user data have been permanently deleted.');
       Logit.Utils.navTo('welcome.html');

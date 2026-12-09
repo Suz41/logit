@@ -1577,6 +1577,113 @@ async function runAllTests() {
     }
   });
 
+  await testAsync('Email restriction blocks disposable/temp mails and +aliases, allows trusted providers, and enforces active-email uniqueness with post-delete reuse', async () => {
+    const prevLS = global.localStorage;
+    const prevSupabase = global.Logit.Supabase;
+    const store = {};
+    global.localStorage = {
+      getItem: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
+      setItem: (k, v) => { store[k] = String(v); },
+      removeItem: (k) => { delete store[k]; }
+    };
+
+    try {
+      // 1. Trusted providers accepted
+      for (const okEmail of [
+        'Suzal@gmail.com',
+        'alex@outlook.com',
+        'alex@hotmail.com',
+        'alex@yahoo.com',
+        'alex@icloud.com',
+        'alex@proton.me'
+      ]) {
+        const res = Auth.validateEmail(okEmail);
+        assert.strictEqual(res.valid, true, 'Expected valid: ' + okEmail);
+      }
+
+      // 2. Temp/disposable mails, subdomains, +aliases, and untrusted domains rejected
+      for (const badEmail of [
+        'fake@tempmail.com',
+        'fake@yopmail.com',
+        'fake@mailinator.com',
+        'fake@10minutemail.com',
+        'fake@sub.tempmail.com',
+        'fake@my-tempmail-site.org',
+        'user+spam@gmail.com',
+        'user+1@outlook.com',
+        'fake@randomunknownsite.xyz',
+        '..bad@gmail.com'
+      ]) {
+        const res = Auth.validateEmail(badEmail);
+        assert.strictEqual(res.valid, false, 'Expected invalid: ' + badEmail);
+      }
+
+      // 3. Gmail/Googlemail canonicalization collapses dots and domain
+      assert.strictEqual(Auth.canonicalizeEmail('Su.Zal@googlemail.com'), 'suzal@gmail.com');
+      assert.strictEqual(Auth.canonicalizeEmail('s.u.z.a.l@gmail.com'), 'suzal@gmail.com');
+
+      // 4. signUpWithEmail blocks temp mail, active duplicate email RPC, and Supabase identities=[]
+      const activeEmails = new Set(['existing@gmail.com']);
+      let signUpMode = 'ok';
+      global.Logit.Supabase = {
+        getClient: () => ({
+          rpc: async (fn, args) => {
+            if (fn === 'check_username_available') return { data: true, error: null };
+            if (fn === 'check_email_available') {
+              const canon = Auth.canonicalizeEmail(args.check_email);
+              return { data: !activeEmails.has(canon), error: null };
+            }
+            return { data: null, error: null };
+          },
+          auth: {
+            signUp: async ({ email }) => {
+              if (signUpMode === 'identities_empty') {
+                return { data: { user: { id: 'u_dup', email, identities: [] }, session: null }, error: null };
+              }
+              return { data: { user: { id: 'u_new', email, identities: [{ id: 'id_1' }] }, session: null }, error: null };
+            }
+          }
+        })
+      };
+
+      const tempSignup = await Auth.signUpWithEmail('spam@tempmail.com', 'secret123', 'freshname');
+      assert.strictEqual(tempSignup.success, false);
+      assert.ok(/temporary|disposable/i.test(tempSignup.error));
+
+      const dotDupSignup = await Auth.signUpWithEmail('e.x.i.s.t.i.n.g@gmail.com', 'secret123', 'freshname');
+      assert.strictEqual(dotDupSignup.success, false);
+      assert.ok(/already exists/i.test(dotDupSignup.error));
+
+      // Account deleted -> email freed -> signup succeeds
+      activeEmails.delete('existing@gmail.com');
+      const reusedSignup = await Auth.signUpWithEmail('existing@gmail.com', 'secret123', 'freshname');
+      assert.strictEqual(reusedSignup.success, true);
+
+      // Obfuscated duplicate response (identities: []) from Supabase Auth is caught
+      signUpMode = 'identities_empty';
+      const obfDupSignup = await Auth.signUpWithEmail('fresh@proton.me', 'secret123', 'freshname2');
+      assert.strictEqual(obfDupSignup.success, false);
+      assert.ok(/already exists/i.test(obfDupSignup.error));
+
+      // 5. SQL migration & Edge Function structural checks
+      const emailSql = fs.readFileSync('supabase/email-restriction-migration.sql', 'utf8');
+      assert.ok(emailSql.includes('canonicalize_email'));
+      assert.ok(emailSql.includes('is_allowed_signup_email'));
+      assert.ok(emailSql.includes('check_email_available'));
+      assert.ok(emailSql.includes('trg_enforce_auth_user_email_policy'));
+      assert.ok(emailSql.includes('idx_users_email_canonical_unique'));
+      assert.ok(emailSql.includes('deleted_at IS NULL'));
+      assert.ok(emailSql.includes('delete_own_account'));
+
+      const delFn = fs.readFileSync('supabase/functions/delete-user-account/index.ts', 'utf8');
+      assert.ok(delFn.includes('getAuthenticatedUser'));
+      assert.ok(delFn.includes('admin.auth.admin.deleteUser'));
+    } finally {
+      global.localStorage = prevLS;
+      global.Logit.Supabase = prevSupabase;
+    }
+  });
+
   console.log('\n====================================================');
   console.log(`Test Execution Summary: ${totalTests} total | ${passedTests} passed | ${failedTests} failed`);
   console.log('====================================================');
