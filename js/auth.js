@@ -14,33 +14,109 @@ Logit.Auth = {
   _currentUser: null,
   _mode: 'signin',
   _SESSION_TIMEOUT_KEY: 'logit_session_timeout',
-  _SESSION_TIMEOUT: 60 * 60 * 1000, // 60 minutes
+  _REMEMBER_ME_KEY: 'logit_remember_me',
+  _REMEMBERED_LOGIN_KEY: 'logit_remembered_login',
+  _SESSION_TIMEOUT: 60 * 60 * 1000, // 60 minutes (applies only when Remember Me is off)
   _activityTimer: null,
   _lastActivityUpdate: 0,
 
+  /**
+   * Whether persistent session ("Remember me") is enabled. Defaults to true.
+   * @returns {boolean}
+   */
+  isRememberMeEnabled() {
+    try {
+      return (
+        typeof localStorage === 'undefined' ||
+        localStorage.getItem(this._REMEMBER_ME_KEY) !== 'false'
+      );
+    } catch (_) {
+      return true;
+    }
+  },
+
+  /**
+   * Persist the "Remember me" preference and clear saved login identifier when disabled.
+   * @param {boolean} enabled
+   * @returns {boolean}
+   */
+  setRememberMe(enabled) {
+    var val = enabled !== false;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(this._REMEMBER_ME_KEY, val ? 'true' : 'false');
+        if (!val) {
+          localStorage.removeItem(this._REMEMBERED_LOGIN_KEY);
+        }
+      }
+    } catch (_) {}
+    return val;
+  },
+
+  _getRememberMeSelection() {
+    if (typeof document !== 'undefined') {
+      var cb = document.getElementById('rememberMeCheckbox');
+      if (cb) return !!cb.checked;
+    }
+    return this.isRememberMeEnabled();
+  },
+
+  restoreRememberMeUI() {
+    if (typeof document === 'undefined') return;
+    var remembered = this.isRememberMeEnabled();
+    var cb = document.getElementById('rememberMeCheckbox');
+    if (cb) cb.checked = remembered;
+
+    var emailInput = document.getElementById('authEmail');
+    if (emailInput && !emailInput.value && remembered) {
+      try {
+        var savedLogin =
+          typeof localStorage !== 'undefined'
+            ? localStorage.getItem(this._REMEMBERED_LOGIN_KEY)
+            : null;
+        if (savedLogin) emailInput.value = savedLogin;
+      } catch (_) {}
+    }
+  },
+
   initWelcomePage() {
+    this.restoreRememberMeUI();
     this.checkExistingSession();
     this.setupButtons();
   },
 
   async checkExistingSession() {
     try {
-      // Check session timeout
-      var lastActivity = localStorage.getItem(this._SESSION_TIMEOUT_KEY);
-      if (
-        lastActivity &&
-        Date.now() - parseInt(lastActivity, 10) > this._SESSION_TIMEOUT
-      ) {
-        localStorage.removeItem(this._SESSION_TIMEOUT_KEY);
-        localStorage.removeItem('logit_user_id');
-        return; // Session expired
+      // Only enforce inactivity timeout when Remember Me is explicitly disabled
+      if (!this.isRememberMeEnabled()) {
+        var lastActivity = localStorage.getItem(this._SESSION_TIMEOUT_KEY);
+        if (
+          lastActivity &&
+          Date.now() - parseInt(lastActivity, 10) > this._SESSION_TIMEOUT
+        ) {
+          localStorage.removeItem(this._SESSION_TIMEOUT_KEY);
+          localStorage.removeItem('logit_user_id');
+          return; // Session expired
+        }
       }
 
       var session = await Logit.Supabase.getSession();
-      var user = await Logit.Supabase.getUser();
+      var user =
+        session && session.user
+          ? session.user
+          : session
+            ? await Logit.Supabase.getUser()
+            : null;
       if (session && user) {
         this._currentUser = user;
-        localStorage.setItem(this._SESSION_TIMEOUT_KEY, String(Date.now()));
+        if (user.id && typeof localStorage !== 'undefined') {
+          localStorage.setItem('logit_user_id', user.id);
+          if (this.isRememberMeEnabled()) {
+            localStorage.removeItem(this._SESSION_TIMEOUT_KEY);
+          } else {
+            localStorage.setItem(this._SESSION_TIMEOUT_KEY, String(Date.now()));
+          }
+        }
         this.redirectToLibrary();
         return;
       }
@@ -53,6 +129,7 @@ Logit.Auth = {
    * Update the user activity timestamp. Debounced to avoid excessive localStorage writes.
    */
   updateActivity() {
+    if (this.isRememberMeEnabled()) return;
     var now = Date.now();
     if (now - this._lastActivityUpdate > 15000) { // at most once every 15s
       this._lastActivityUpdate = now;
@@ -61,22 +138,33 @@ Logit.Auth = {
   },
 
   /**
-   * Check if the client session has exceeded the inactivity limit.
+   * Check if the client session has exceeded the inactivity limit (only when Remember Me is off).
    * @returns {boolean}
    */
   isSessionExpired() {
+    if (this.isRememberMeEnabled()) return false;
     var lastActivity = localStorage.getItem(this._SESSION_TIMEOUT_KEY);
     if (!lastActivity) return false;
     return Date.now() - parseInt(lastActivity, 10) > this._SESSION_TIMEOUT;
   },
 
   /**
-   * Initialize inactivity tracking on authenticated pages.
+   * Initialize inactivity tracking on authenticated pages when Remember Me is disabled.
    */
   initActivityTracker() {
     var self = this;
     var uid = this.getUserId();
     if (!uid) return;
+
+    // Remembered sessions stay signed in across app closes and idle periods
+    if (this.isRememberMeEnabled()) {
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.removeItem(this._SESSION_TIMEOUT_KEY);
+        }
+      } catch (_) {}
+      return;
+    }
 
     // Check if session is already expired
     if (this.isSessionExpired()) {
@@ -127,7 +215,12 @@ Logit.Auth = {
     var toggleBtn = document.getElementById('togglePassword');
     var forgotBtn = document.getElementById('forgotPasswordBtn');
     var backBtn = document.getElementById('backToSignIn');
+    var rememberCb = document.getElementById('rememberMeCheckbox');
 
+    if (rememberCb)
+      rememberCb.addEventListener('change', function () {
+        self.setRememberMe(rememberCb.checked);
+      });
     if (signInBtn)
       signInBtn.addEventListener('click', function () {
         self.handleSignIn();
@@ -154,6 +247,7 @@ Logit.Auth = {
     if (passwordInput) {
       passwordInput.addEventListener('keydown', function (e) {
         if (e.key === 'Enter') {
+          e.preventDefault();
           if (self._mode === 'signin') self.handleSignIn();
           else self.handleCreateAccount();
         }
@@ -171,6 +265,7 @@ Logit.Auth = {
     var signInBtn = document.getElementById('signInBtn');
     var createBtn = document.getElementById('createAccountBtn');
     var forgotBtn = document.getElementById('forgotPasswordBtn');
+    var optionsRow = document.getElementById('authOptionsRow');
     var backBtn = document.getElementById('backToSignIn');
     var divider = document.querySelector('.authDivider');
 
@@ -179,6 +274,7 @@ Logit.Auth = {
       if (usernameField) usernameField.style.display = 'block';
       if (signInBtn) signInBtn.style.display = 'none';
       if (createBtn) createBtn.textContent = 'Create Account';
+      if (optionsRow) optionsRow.style.display = 'none';
       if (forgotBtn) forgotBtn.style.display = 'none';
       if (backBtn) backBtn.style.display = 'flex';
       if (divider) divider.style.display = 'none';
@@ -187,6 +283,7 @@ Logit.Auth = {
       if (usernameField) usernameField.style.display = 'none';
       if (signInBtn) signInBtn.style.display = 'block';
       if (createBtn) createBtn.textContent = 'Create Account';
+      if (optionsRow) optionsRow.style.display = 'flex';
       if (forgotBtn) forgotBtn.style.display = 'block';
       if (backBtn) backBtn.style.display = 'none';
       if (divider) divider.style.display = 'flex';
@@ -260,6 +357,22 @@ Logit.Auth = {
     );
   },
 
+  _persistLoginState(userId, loginIdentifier, rememberMe) {
+    try {
+      if (typeof localStorage === 'undefined') return;
+      if (userId) localStorage.setItem('logit_user_id', userId);
+      if (rememberMe) {
+        localStorage.removeItem(this._SESSION_TIMEOUT_KEY);
+        if (loginIdentifier) {
+          localStorage.setItem(this._REMEMBERED_LOGIN_KEY, String(loginIdentifier));
+        }
+      } else {
+        localStorage.setItem(this._SESSION_TIMEOUT_KEY, String(Date.now()));
+        localStorage.removeItem(this._REMEMBERED_LOGIN_KEY);
+      }
+    } catch (_) {}
+  },
+
   async handleSignIn() {
     var input = (document.getElementById('authEmail') || {}).value;
     var password = (document.getElementById('authPassword') || {}).value;
@@ -268,15 +381,16 @@ Logit.Auth = {
       return;
     }
 
+    var rememberMe = this._getRememberMeSelection();
     var trimmed = input.trim();
     if (!trimmed.includes('@')) {
-      return await this.signInWithUsername(trimmed, password.trim());
+      return await this.signInWithUsername(trimmed, password.trim(), rememberMe);
     }
     if (!this.isGmail(trimmed)) {
       this.setMessage('Only @gmail.com addresses are accepted');
       return;
     }
-    await this.signInWithEmail(trimmed, password.trim());
+    await this.signInWithEmail(trimmed, password.trim(), rememberMe);
   },
 
   /**
@@ -285,14 +399,19 @@ Logit.Auth = {
    * to anonymous callers or returned during failed login lookups.
    * @param {string} username
    * @param {string} password
+   * @param {boolean} [rememberMe]
    * @returns {Promise<{ success: boolean, error: string|null }>}
    */
-  async signInWithUsername(username, password) {
+  async signInWithUsername(username, password, rememberMe) {
     var check = this.validateUsername(username);
     if (!check.valid || !password) {
       this.setMessage('Invalid login credentials');
       return { success: false, error: 'Invalid login credentials' };
     }
+
+    var shouldRemember =
+      typeof rememberMe === 'boolean' ? rememberMe : this._getRememberMeSelection();
+    this.setRememberMe(shouldRemember);
 
     var client = Logit.Supabase ? Logit.Supabase.getClient() : null;
     if (!client) {
@@ -372,12 +491,7 @@ Logit.Auth = {
       }
 
       this._currentUser = sessionUser;
-      try {
-        if (typeof localStorage !== 'undefined') {
-          localStorage.setItem('logit_user_id', sessionUser.id);
-          localStorage.setItem(this._SESSION_TIMEOUT_KEY, String(Date.now()));
-        }
-      } catch (_) {}
+      this._persistLoginState(sessionUser.id, check.normalized, shouldRemember);
 
       var initRes = await this.initializeCloudUser();
       if (initRes && !initRes.success && initRes.error) {
@@ -449,7 +563,11 @@ Logit.Auth = {
     }
   },
 
-  async signInWithEmail(email, password) {
+  async signInWithEmail(email, password, rememberMe) {
+    var shouldRemember =
+      typeof rememberMe === 'boolean' ? rememberMe : this._getRememberMeSelection();
+    this.setRememberMe(shouldRemember);
+
     var client = Logit.Supabase.getClient();
     if (!client) {
       this.setMessage('Cloud not configured');
@@ -465,8 +583,7 @@ Logit.Auth = {
         return;
       }
       this._currentUser = data.user;
-      localStorage.setItem('logit_user_id', data.user.id);
-      localStorage.setItem(this._SESSION_TIMEOUT_KEY, String(Date.now()));
+      this._persistLoginState(data.user.id, email, shouldRemember);
       var initRes = await this.initializeCloudUser();
       if (initRes && !initRes.success && initRes.error) {
         this.setMessage(initRes.error);
@@ -479,6 +596,9 @@ Logit.Auth = {
   },
 
   async signUpWithEmail(email, password, username) {
+    var shouldRemember = this._getRememberMeSelection();
+    this.setRememberMe(shouldRemember);
+
     var client = Logit.Supabase.getClient();
     if (!client) {
       this.setMessage('Cloud not configured');
@@ -543,6 +663,7 @@ Logit.Auth = {
           this.setMessage(claimRes.error || 'Username already taken');
           return { success: false, error: claimRes.error || 'Username already taken' };
         }
+        this._persistLoginState(data.user.id, cleanUsername, shouldRemember);
       }
 
       this.setMessage('Check your email to confirm your account.');
@@ -565,6 +686,9 @@ Logit.Auth = {
     }
     localStorage.removeItem('logit_user_id');
     localStorage.removeItem(this._SESSION_TIMEOUT_KEY);
+    if (!this.isRememberMeEnabled()) {
+      localStorage.removeItem(this._REMEMBERED_LOGIN_KEY);
+    }
 
     // Clear backup session state & scrub any legacy tokens on sign-out to prevent account mix-ups
     if (Logit.Backup && typeof Logit.Backup.clearSessionState === 'function') {
@@ -640,7 +764,8 @@ if (typeof module !== 'undefined' && module.exports) {
 // Initialize activity tracking when DOM is ready on authenticated pages
 if (typeof document !== 'undefined') {
   document.addEventListener('DOMContentLoaded', function () {
-    if (!window.location.pathname.endsWith('welcome.html') && !window.location.pathname.endsWith('reset.html')) {
+    var path = (typeof window !== 'undefined' && window.location && window.location.pathname) || '';
+    if (!/\/?(welcome|reset)(\.html)?$/i.test(path)) {
       Logit.Auth.initActivityTracker();
     }
   });

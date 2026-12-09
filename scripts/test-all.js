@@ -1464,6 +1464,119 @@ async function runAllTests() {
     assert.ok(swCode.includes('url.origin !== self.location.origin'));
   });
 
+  await testAsync('Remember me defaults to persistent localStorage sessions without 60-minute forced logout, and routes to sessionStorage when disabled', async () => {
+    const SupabaseHelper = require('../js/supabase.js');
+    const prevLS = global.localStorage;
+    const prevSS = global.sessionStorage;
+    const prevSupabase = global.Logit.Supabase;
+    const lsStore = {};
+    const ssStore = {};
+
+    global.localStorage = {
+      getItem: (k) => (Object.prototype.hasOwnProperty.call(lsStore, k) ? lsStore[k] : null),
+      setItem: (k, v) => { lsStore[k] = String(v); },
+      removeItem: (k) => { delete lsStore[k]; }
+    };
+    global.sessionStorage = {
+      getItem: (k) => (Object.prototype.hasOwnProperty.call(ssStore, k) ? ssStore[k] : null),
+      setItem: (k, v) => { ssStore[k] = String(v); },
+      removeItem: (k) => { delete ssStore[k]; }
+    };
+
+    try {
+      // 1. Default Remember Me is true; old timeout timestamps must NOT expire remembered sessions
+      assert.strictEqual(Auth.isRememberMeEnabled(), true);
+      lsStore.logit_user_id = 'u_persist';
+      lsStore.logit_session_timeout = String(Date.now() - 5 * 60 * 60 * 1000); // 5 hours ago
+      assert.strictEqual(Auth.isSessionExpired(), false);
+
+      let signOutCalled = false;
+      const origSignOut = Auth.signOut;
+      Auth.signOut = async () => { signOutCalled = true; };
+      Auth.initActivityTracker();
+      assert.strictEqual(signOutCalled, false);
+      assert.strictEqual(lsStore.logit_session_timeout, undefined);
+
+      // 2. checkExistingSession redirects to library when Remember Me is true even with expired timeout key
+      let redirected = false;
+      const origRedirect = Auth.redirectToLibrary;
+      Auth.redirectToLibrary = () => { redirected = true; };
+      lsStore.logit_session_timeout = String(Date.now() - 5 * 60 * 60 * 1000);
+      global.Logit.Supabase = {
+        getSession: async () => ({ access_token: 'tok', user: { id: 'u_persist' } }),
+        getUser: async () => null
+      };
+      await Auth.checkExistingSession();
+      assert.strictEqual(redirected, true);
+
+      // 3. Supabase storage adapter routes to localStorage when Remember Me is on, sessionStorage when off
+      const authStorage = SupabaseHelper._createAuthStorage();
+      Auth.setRememberMe(true);
+      authStorage.setItem('sb-test-auth-token', '{"access_token":"persist_tok"}');
+      assert.strictEqual(lsStore['sb-test-auth-token'], '{"access_token":"persist_tok"}');
+      assert.strictEqual(ssStore['sb-test-auth-token'], undefined);
+
+      Auth.setRememberMe(false);
+      assert.strictEqual(Auth.isRememberMeEnabled(), false);
+      assert.strictEqual(authStorage.getItem('sb-test-auth-token'), null);
+      authStorage.setItem('sb-test-auth-token', '{"access_token":"temp_tok"}');
+      assert.strictEqual(ssStore['sb-test-auth-token'], '{"access_token":"temp_tok"}');
+      assert.strictEqual(lsStore['sb-test-auth-token'], undefined);
+
+      // removeItem scrubs both storages cleanly
+      lsStore['sb-test-auth-token'] = 'leftover';
+      authStorage.removeItem('sb-test-auth-token');
+      assert.strictEqual(lsStore['sb-test-auth-token'], undefined);
+      assert.strictEqual(ssStore['sb-test-auth-token'], undefined);
+
+      // 4. When Remember Me is explicitly disabled, inactivity > 60 min triggers session expiration
+      lsStore.logit_session_timeout = String(Date.now() - 61 * 60 * 1000);
+      assert.strictEqual(Auth.isSessionExpired(), true);
+      Auth.initActivityTracker();
+      assert.strictEqual(signOutCalled, true);
+
+      // 5. Email sign-in with rememberMe=true persists remembered login and clears timeout
+      Auth.signOut = origSignOut;
+      Auth.redirectToLibrary = origRedirect;
+      let signedInEmail = null;
+      global.Logit.Supabase = {
+        getClient: () => ({
+          auth: {
+            signInWithPassword: async ({ email }) => {
+              signedInEmail = email;
+              return {
+                data: { user: { id: 'u_mail', email, user_metadata: { username: 'suzal' } } },
+                error: null
+              };
+            }
+          },
+          from: () => ({ upsert: async () => ({ error: null }) })
+        })
+      };
+      await Auth.signInWithEmail('suzal@gmail.com', 'pass1234', true);
+      assert.strictEqual(signedInEmail, 'suzal@gmail.com');
+      assert.strictEqual(Auth.isRememberMeEnabled(), true);
+      assert.strictEqual(lsStore.logit_remembered_login, 'suzal@gmail.com');
+      assert.strictEqual(lsStore.logit_session_timeout, undefined);
+
+      // 6. Welcome page HTML contains the Remember Me checkbox
+      const welcomeHtml = fs.readFileSync('welcome.html', 'utf8');
+      assert.ok(welcomeHtml.includes('id="rememberMeCheckbox"'));
+    } finally {
+      if (Auth._activityTimer) {
+        clearInterval(Auth._activityTimer);
+        Auth._activityTimer = null;
+      }
+      if (global.Logit && global.Logit.Storage && global.Logit.Storage._autoBackupTimer) {
+        clearTimeout(global.Logit.Storage._autoBackupTimer);
+        global.Logit.Storage._autoBackupTimer = null;
+      }
+      global.localStorage = prevLS;
+      global.sessionStorage = prevSS;
+      global.Logit.Supabase = prevSupabase;
+    }
+  });
+
   console.log('\n====================================================');
   console.log(`Test Execution Summary: ${totalTests} total | ${passedTests} passed | ${failedTests} failed`);
   console.log('====================================================');

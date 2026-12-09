@@ -6,7 +6,7 @@
  * - API & Authentication: Always network; never cache sensitive credentials or tokens.
  */
 
-const CACHE_NAME = 'logit-v6';
+const CACHE_NAME = 'logit-v7';
 
 const APP_SHELL = [
   './',

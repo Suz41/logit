@@ -94,9 +94,41 @@
   border-color: rgba(255, 255, 255, 0.2);
 }
 
+.authOptionsRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: -2px;
+}
+
+.rememberMeLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  transition: color 0.15s ease;
+}
+
+.rememberMeLabel:hover {
+  color: var(--text);
+}
+
+.rememberMeCheckbox {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: #fff;
+  color-scheme: dark;
+  cursor: pointer;
+}
+
 .forgotLink {
-  text-align: center;
-  margin-top: -4px;
+  text-align: right;
 }
 
 .authActions {

@@ -34,7 +34,7 @@
       rel="stylesheet"
     />
     <link rel="stylesheet" href="css/main.css?v=36" />
-    <link rel="stylesheet" href="css/auth.css?v=36" />
+    <link rel="stylesheet" href="css/auth.css?v=64" />
     <script
       defer
       src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"
@@ -122,13 +122,30 @@
                 </svg>
               </button>
             </div>
-            <button class="authLink forgotLink" id="forgotPasswordBtn">
-              Forgot Password?
-            </button>
+            <div class="authOptionsRow" id="authOptionsRow">
+              <label class="rememberMeLabel" for="rememberMeCheckbox">
+                <input
+                  type="checkbox"
+                  id="rememberMeCheckbox"
+                  class="rememberMeCheckbox"
+                  checked
+                />
+                <span>Remember me</span>
+              </label>
+              <button
+                type="button"
+                class="authLink forgotLink"
+                id="forgotPasswordBtn"
+              >
+                Forgot Password?
+              </button>
+            </div>
             <div class="authActions">
-              <button class="btnPrimary" id="signInBtn">Sign In</button>
+              <button type="button" class="btnPrimary" id="signInBtn">
+                Sign In
+              </button>
               <div class="authDivider"><span>or</span></div>
-              <button class="btnSecondary" id="createAccountBtn">
+              <button type="button" class="btnSecondary" id="createAccountBtn">
                 Create Account
               </button>
             </div>
@@ -140,9 +157,9 @@
 
     <script defer src="js/config.js?v=38"></script>
     <script defer src="js/constants.js?v=38"></script>
-    <script defer src="js/supabase.js?v=38"></script>
+    <script defer src="js/supabase.js?v=64"></script>
     <script defer src="js/utils.js?v=38"></script>
-    <script defer src="js/auth.js?v=62"></script>
+    <script defer src="js/auth.js?v=64"></script>
     <script>
       document.addEventListener('DOMContentLoaded', function () {
         Logit.Auth.initWelcomePage();

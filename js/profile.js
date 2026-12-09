@@ -94,12 +94,34 @@ Logit.ProfilePage = {
   async checkAuth() {
     this._user = null;
     try {
+      var session = await Logit.Supabase.getSession();
+      if (!session) return;
+
       var client = Logit.Supabase.getClient();
       if (client) {
-        var {
-          data: { user }
-        } = await client.auth.getUser();
-        if (user) this._user = user;
+        try {
+          var {
+            data: { user },
+            error
+          } = await client.auth.getUser();
+          if (user) {
+            this._user = user;
+          } else if (
+            session.user &&
+            (!error || (error.status !== 401 && error.status !== 403))
+          ) {
+            // Preserve valid local session when offline or on transient fetch errors
+            this._user = session.user;
+          }
+        } catch (_) {
+          if (session.user) this._user = session.user;
+        }
+      } else if (session.user) {
+        this._user = session.user;
+      }
+
+      if (this._user && this._user.id) {
+        localStorage.setItem('logit_user_id', this._user.id);
       }
     } catch (e) {
       /* silent */
