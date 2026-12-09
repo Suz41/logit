@@ -35,7 +35,7 @@
     />
     <link rel="stylesheet" href="css/main.css?v=58" />
     <link rel="stylesheet" href="css/components.css?v=58" />
-    <link rel="stylesheet" href="css/profile.css?v=58" />
+    <link rel="stylesheet" href="css/profile.css?v=66" />
     <link rel="stylesheet" href="css/modal.css?v=58" />
     <link rel="stylesheet" href="css/desktop.css?v=58" />
     <script
@@ -162,9 +162,6 @@
                 </svg>
               </button>
             </div>
-            <p class="profileBio" id="profileBioMobile">
-              Movie enthusiast. Tracking every watch.
-            </p>
           </div>
 
           <!-- Stats -->
@@ -199,36 +196,9 @@
       <div class="profileContent">
         <!-- Profile Tab -->
         <div class="tabPanel active" id="panel-profile">
-          <div class="twoColumn">
-            <div class="colLeft">
-              <div class="contentBlock">
-                <h3 class="blockTitle">FAVORITE FILMS</h3>
-                <div class="favGrid" id="favFilmsGrid"></div>
-              </div>
-            </div>
-            <div class="colRight">
-              <div class="contentBlock">
-                <h3 class="blockTitle">BIO</h3>
-                <p class="bioText" id="profileBio">
-                  Movie enthusiast. Tracking every watch.
-                </p>
-              </div>
-              <div class="contentBlock">
-                <h3 class="blockTitle">STORAGE</h3>
-                <div class="storageInfo">
-                  <div class="storageRow">
-                    <span class="storageLabel">Movies</span>
-                    <span class="storageValue" id="moviesCount">0</span>
-                  </div>
-                  <div class="storageRow">
-                    <span class="storageLabel">Cloud Usage</span>
-                    <span class="storageValue" id="cloudStorageUsage"
-                      >0 B / 500 MB</span
-                    >
-                  </div>
-                </div>
-              </div>
-            </div>
+          <div class="contentBlock">
+            <h3 class="blockTitle">FAVORITE FILMS</h3>
+            <div class="favGrid" id="favFilmsGrid"></div>
           </div>
         </div>
 
@@ -564,6 +534,23 @@
                     <polyline points="9 18 15 12 9 6" />
                   </svg>
                 </button>
+              </div>
+            </div>
+
+            <!-- STORAGE -->
+            <div class="contentBlock">
+              <h3 class="blockTitle">STORAGE</h3>
+              <div class="storageInfo">
+                <div class="storageRow">
+                  <span class="storageLabel">Movies</span>
+                  <span class="storageValue" id="moviesCount">0</span>
+                </div>
+                <div class="storageRow">
+                  <span class="storageLabel">Cloud Usage</span>
+                  <span class="storageValue" id="cloudStorageUsage"
+                    >0 B / 500 MB</span
+                  >
+                </div>
               </div>
             </div>
 

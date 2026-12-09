@@ -144,10 +144,6 @@
   margin: 4px 0 0 0;
 }
 
-.profileBio {
-  display: none;
-}
-
 /* ========= STATS ========= */
 .profileStats {
   display: flex;
@@ -365,27 +361,22 @@
   display: flex;
 }
 
-/* ========= BIO ========= */
-.bioText {
-  font-size: 14px;
-  color: var(--text);
-  line-height: 1.6;
-  margin: 0;
-  opacity: 0.9;
-}
-
 /* ========= STORAGE INFO ========= */
 .storageInfo {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 0;
+  background: var(--surface);
+  border: 0.5px solid var(--border);
+  border-radius: 12px;
+  padding: 2px 16px;
 }
 
 .storageRow {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 8px 0;
+  padding: 12px 0;
   border-bottom: 1px solid rgba(255, 255, 255, 0.05);
 }
 
@@ -911,13 +902,6 @@
 
   .profileEmail {
     font-size: 12px;
-  }
-
-  .profileBio {
-    display: block;
-    font-size: 13px;
-    color: var(--muted);
-    margin: 6px 0 0 0;
   }
 
   .profileStats {
